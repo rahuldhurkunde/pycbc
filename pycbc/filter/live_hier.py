@@ -200,7 +200,6 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         self.veto_callback = self.chain.values if steps else None
         self.power_do = power.do
         self._loudest = []
-        self._valid = (0, 0)
         self._npeaks = 0
         self._ntested = 0
 
@@ -335,7 +334,6 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         self._triggers = {ifo: collections.defaultdict(list)}
         self._followup = {ifo: 0}
         self._decimated_psds.clear()
-        self._valid = (valid_start, valid_end)
         self._loudest = []
         self._npeaks = self._ntested = 0
         veto_time = sum(self.chain.stage_times.values())
@@ -392,8 +390,8 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
                 self._record_triggers(ctx, ifo, res)
 
     def _thin(self, ctx, res):
-        """Keep, of one leaf group's peaks, the loudest per template inside
-        the stride, and of those only the ones no quieter than the
+        """Keep, of one leaf group's peaks, the loudest per template, and
+        of those only the ones no quieter than the
         ``max_triggers_in_batch``-th loudest seen so far in this stride: no
         other peak can be in the stride's output. Returns None if none are
         left."""
@@ -401,17 +399,13 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         self._npeaks += n
         if n == 0:
             return None
-        shifts = self._groups[ctx.leaf.node_id][1]
-        phys_t = res.sample_indices - (
-            shifts[res.template_indices] if shifts is not None else 0
-        )
         snr = np.abs(res.snr)
-        # A template's lag can move a peak across the stride's edge: the
-        # neighbouring stride has it
-        keep = np.flatnonzero((phys_t >= self._valid[0]) & (phys_t < self._valid[1]))
-        if len(keep) == 0:
-            return None
-        order = keep[np.lexsort((-snr[keep], res.template_indices[keep]))]
+        # Every peak found is kept, wherever its time lands once the
+        # template's lag is taken off: the search covers the stride in the
+        # parent series' samples, so a template with lag s is covered over
+        # [start - s, end - s) each stride, and the strides tile its time
+        # without a gap only if none of that is dropped.
+        order = np.lexsort((-snr, res.template_indices))
         tids = res.template_indices[order]
         first = np.ones(len(order), dtype=bool)
         first[1:] = tids[1:] != tids[:-1]
@@ -436,14 +430,9 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         the stride and format them as LiveBatchMatchedFilter does."""
         n = len(trigs.get("template_id", ()))
         if n:
-            # Peaks are searched over the stride, but a template's lag can
-            # move its time across the edge: the neighbouring stride has it
-            tidx = trigs["time_index"]
-            inside = (tidx >= valid_start) & (tidx < valid_end)
             # loudest per template
             snr_abs = np.abs(trigs["snr"])
             order = np.lexsort((-snr_abs, trigs["template_id"]))
-            order = order[inside[order]]
             tids = trigs["template_id"][order]
             first = np.ones(len(order), dtype=bool)
             first[1:] = tids[1:] != tids[:-1]

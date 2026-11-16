@@ -1324,6 +1324,42 @@ LiveSingle.insert_args(parser)
 fft.insert_fft_option_group(parser)
 Coincer.insert_args(parser)
 SingleDetSGChisq.insert_option_group(parser)
+hier_group = parser.add_argument_group(
+    "Hierarchical ratio filter",
+    "Three-stage filtering of a hierarchical FIR bank from pycbc_fir_bank: "
+    "an FFT matched filter of the top-level reference templates, real FIR "
+    "filters to the mid-level references and gated complex FIR filters to "
+    "the search templates.",
+)
+hier_group.add_argument(
+    "--hier-filter",
+    action="store_true",
+    help="Filter with the hierarchical ratio filter. --bank-file must be a "
+    "hierarchical FIR bank built with --segment-length equal to "
+    "--hier-segment-length.",
+)
+hier_group.add_argument(
+    "--hier-segment-length",
+    type=int,
+    default=256,
+    help="Length in seconds of the data filtered each stride. Must be longer "
+    "than the longest template plus the stride and padding, and not exceed "
+    "--max-length. Default 256.",
+)
+hier_group.add_argument(
+    "--hier-false-dismissal",
+    type=float,
+    default=1e-3,
+    help="Tolerated probability of the gates missing a signal at the SNR "
+    "threshold. Default 1e-3.",
+)
+hier_group.add_argument(
+    "--hier-peak-window",
+    type=float,
+    default=1.0,
+    help="Length in seconds of the bins in which the search reports one peak "
+    "per template. Default 1.",
+)
 mchirp_area.insert_args(parser)
 livepau.insert_live_pastro_option_group(parser)
 insert_gracedb_option_group(parser)
@@ -1422,7 +1458,13 @@ with ctx:
         logger.exception("Failed to set up FFTW")
         exit()
 
-    if evnt.rank > 0:
+    if evnt.rank > 0 and args.hier_filter:
+        if args.hier_segment_length > args.max_length:
+            parser.error("--hier-segment-length must not exceed --max-length")
+        from pycbc.filter.live_hier import LiveHierMatchedFilter
+
+        mf = LiveHierMatchedFilter.from_cli(args, bank, evnt.rank - 1, evnt.size - 1)
+    elif evnt.rank > 0:
         bank.table.sort(order="mchirp")
         waveforms = list(bank[evnt.rank - 1 :: evnt.size - 1])
         check_max_length(args, waveforms)

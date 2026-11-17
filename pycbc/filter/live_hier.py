@@ -30,8 +30,11 @@ reused for every stride.
 """
 
 import collections
+import ctypes
+import gc
 import heapq
 import logging
+import re
 import time
 
 import numpy as np
@@ -48,6 +51,34 @@ from pycbc.vetoes.chisq import SingleDetPowerChisq
 from pycbc.vetoes.sgchisq import SingleDetSGChisq
 
 logger = logging.getLogger(__name__)
+
+
+def release_planning_memory():
+    """Free the caches the matchedfilter library fills while planning gates.
+
+    Choosing a leaf group's gate chain simulates signal and noise records and
+    keeps them in module-level caches (about 1 GB per process for sb135), which
+    are only needed to plan again. Clearing them after a tree is calibrated
+    costs a little planning time and keeps a worker near 1 GB, so that 63
+    workers fit on one node. Returns the number of caches cleared.
+    """
+    cleared = 0
+    for name in ("matchedfilter.gatechain", "matchedfilter._signal_law",
+                 "matchedfilter.gatemodel"):
+        try:
+            module = __import__(name, fromlist=["_"])
+        except ImportError:
+            continue
+        for key, value in vars(module).items():
+            if re.fullmatch("_[A-Z_]+", key) and isinstance(value, dict) and value:
+                value.clear()
+                cleared += 1
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except OSError:
+        pass
+    return cleared
 
 
 class _Top:
@@ -124,6 +155,9 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
     recalibrate_difference : float, optional
         Rebuild a tree's gate calibration when the sigmasq of its top
         template has moved by more than this fraction since calibration.
+    release_planning_memory : bool, optional
+        Free the library's gate-planning caches after each tree is
+        calibrated (see ``release_planning_memory``). Default True.
     """
 
     def __init__(
@@ -140,6 +174,7 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         peak_window=1.0,
         high_frequency_cutoff=None,
         recalibrate_difference=0.2,
+        release_planning_memory=True,
         snr_abort_threshold=None,
         newsnr_threshold=None,
         max_triggers_in_batch=None,
@@ -159,6 +194,7 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         self.newsnr_threshold = newsnr_threshold
         self.max_triggers_in_batch = max_triggers_in_batch
         self.recalibrate_difference = recalibrate_difference
+        self.release_planning_memory = release_planning_memory
         self.instruments = []
         self._decimated_psds = {}
         self._fine_correlations = {}
@@ -341,12 +377,14 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         t0 = time.perf_counter()
         for top in self.tops:
             sigmasq = top.template.sigmasq(psd)
+            calibrated = False
             if top.search is None or (
                 self.recalibrate_difference is not None
                 and abs(sigmasq / top.calibration_sigmasq - 1)
                 > self.recalibrate_difference
             ):
                 self._calibrate(top, ifo, psd)
+                calibrated = True
             self._select(top)
             scale = 2.0 * self.delta_f * dt / (np.sqrt(sigmasq) * self.decimation)
             inputs = {
@@ -358,6 +396,9 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
                 )
             }
             top.search.run(inputs, on_peaks=self._on_peaks)
+            # The leaf banks plan their gates on their first run
+            if calibrated and self.release_planning_memory:
+                release_planning_memory()
         self._fine_correlations.clear()
         self._ref_blocks.clear()
         self._batch = None
@@ -496,4 +537,4 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         return result
 
 
-__all__ = ("LiveHierMatchedFilter", "split_groups")
+__all__ = ("LiveHierMatchedFilter", "release_planning_memory", "split_groups")

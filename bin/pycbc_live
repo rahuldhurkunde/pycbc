@@ -1354,6 +1354,12 @@ hier_group.add_argument(
     "threshold. Default 1e-3.",
 )
 hier_group.add_argument(
+    "--hier-keep-huge-pages",
+    action="store_true",
+    help="Keep transparent huge pages on the filtering workers. By default they are "
+    "disabled there, which about halves the memory of the hierarchical filter.",
+)
+hier_group.add_argument(
     "--hier-peak-window",
     type=float,
     default=1.0,

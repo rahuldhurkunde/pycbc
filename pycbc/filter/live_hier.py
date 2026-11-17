@@ -81,6 +81,23 @@ def release_planning_memory():
     return cleared
 
 
+def disable_transparent_huge_pages():
+    """Stop the kernel backing this process's memory with 2 MB huge pages.
+
+    The stage-2 series buffers span the whole segment but each stride writes only the
+    span it searches (about 20 s), and the rest stays as untouched, zero-filled pages
+    that use no memory. With transparent huge pages set to "always" (as on sciama),
+    each small write commits a whole 2 MB page instead, so most of every buffer row
+    becomes resident: about twice the memory per sub-bank. Applies to memory touched
+    from now on, in this process only. Returns True on success.
+    """
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        return libc.prctl(41, 1, 0, 0, 0) == 0   # PR_SET_THP_DISABLE
+    except (OSError, AttributeError):
+        return False
+
+
 class _Top:
     """The persistent state of one top-level reference template's tree."""
 
@@ -257,6 +274,11 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         """Build the worker's filter from the pycbc_live options."""
         from pycbc.waveform.bank import RatioFilterBank
 
+        if not args.hier_keep_huge_pages:
+            logger.info(
+                "Transparent huge pages disabled for this worker: %s",
+                disable_transparent_huge_pages(),
+            )
         seglen = args.hier_segment_length
         delta_f = 1.0 / seglen
         flen = int(seglen * args.sample_rate) // 2 + 1
@@ -537,4 +559,9 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         return result
 
 
-__all__ = ("LiveHierMatchedFilter", "release_planning_memory", "split_groups")
+__all__ = (
+    "LiveHierMatchedFilter",
+    "disable_transparent_huge_pages",
+    "release_planning_memory",
+    "split_groups",
+)

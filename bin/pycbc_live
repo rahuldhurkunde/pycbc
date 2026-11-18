@@ -20,6 +20,7 @@ import os.path
 import platform
 import subprocess
 import sys
+import time
 from multiprocessing.dummy import threading
 
 import certifi
@@ -76,6 +77,15 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _rss_gb():
+    """Resident memory of this process in GB (0 where /proc is unavailable)."""
+    try:
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1e9
+    except (OSError, ValueError):
+        return 0.0
 
 
 def ptof(p, ft):
@@ -1406,6 +1416,7 @@ bank = waveform.LiveFilterBank(
     approximant=args.approximant,
     increment=args.increment,
 )
+logger.info("Bank read: %d templates, RSS %.2f GB", len(bank), _rss_gb())
 if bank.min_f_lower < args.low_frequency_cutoff:
     parser.error(
         f"--low-frequency-cutoff ({args.low_frequency_cutoff} Hz) must not be larger than the "
@@ -1469,11 +1480,21 @@ with ctx:
             parser.error("--hier-segment-length must not exceed --max-length")
         from pycbc.filter.live_hier import LiveHierMatchedFilter
 
+        _t0 = time.perf_counter()
         mf = LiveHierMatchedFilter.from_cli(args, bank, evnt.rank - 1, evnt.size - 1)
+        logger.info(
+            "Filter set up in %.2f s, RSS %.2f GB", time.perf_counter() - _t0, _rss_gb()
+        )
     elif evnt.rank > 0:
         bank.table.sort(order="mchirp")
+        _t0 = time.perf_counter()
         waveforms = list(bank[evnt.rank - 1 :: evnt.size - 1])
+        logger.info(
+            "Generated %d templates in %.2f s, RSS %.2f GB",
+            len(waveforms), time.perf_counter() - _t0, _rss_gb(),
+        )
         check_max_length(args, waveforms)
+        _t0 = time.perf_counter()
         mf = LiveBatchMatchedFilter(
             waveforms,
             args.snr_threshold,
@@ -1483,6 +1504,9 @@ with ctx:
             newsnr_threshold=args.newsnr_threshold,
             max_triggers_in_batch=args.max_triggers_in_batch,
             maxelements=args.max_batch_size,
+        )
+        logger.info(
+            "Filter set up in %.2f s, RSS %.2f GB", time.perf_counter() - _t0, _rss_gb()
         )
 
     # Synchronize start time if not provided on the command line
@@ -1582,14 +1606,20 @@ with ctx:
 
         results = {}
         evnt.live_detectors = set()
+        _tm = dict.fromkeys(("read", "psd", "filter", "gather"), 0.0)
+        _ts = time.perf_counter()
 
         for ifo in evnt.ifos if evnt.rank == 0 else evnt.trigg_ifos:
             results[ifo] = False
+            _t0 = time.perf_counter()
             status = data_reader[ifo].advance(
                 valid_pad, timeout=args.frame_read_timeout
             )
+            _tm["read"] += time.perf_counter() - _t0
             if status and psd_count[ifo] == 0:
+                _t0 = time.perf_counter()
                 status = data_reader[ifo].recalculate_psd()
+                _tm["psd"] += time.perf_counter() - _t0
                 # If the psd has been recalculated then we need a new
                 #  filter for psd variation calculation
                 psd_recalculated[ifo] = True
@@ -1608,12 +1638,16 @@ with ctx:
                     evnt.live_detectors.add(ifo)
                     if evnt.rank > 0:
                         logger.info("Filtering %s", ifo)
+                        _t0 = time.perf_counter()
                         results[ifo] = mf.process_data(data_reader[ifo])
+                        _tm["filter"] += time.perf_counter() - _t0
             else:
                 logger.info("Insufficient data for %s analysis", ifo)
 
         if evnt.rank > 0:
+            _t0 = time.perf_counter()
             evnt.commit_results((results, data_end()))
+            _tm["gather"] += time.perf_counter() - _t0
         else:
             psds = {
                 ifo: data_reader[ifo].psd
@@ -1623,7 +1657,9 @@ with ctx:
 
             # Collect together the single detector triggers
             if evnt.size > 1:
+                _t0 = time.perf_counter()
                 results, valid_end = evnt.gather_results()
+                _tm["gather"] += time.perf_counter() - _t0
 
             # veto detectors with different state between the root
             # and worker nodes (e.g. late frame files on one node only)
@@ -1773,6 +1809,13 @@ with ctx:
 
             logger.info("Finished analyzing up to %s", data_end())
 
+        _tt = time.perf_counter() - _ts
+        logger.info(
+            "Stride timing: read %.3f psd %.3f filter %.3f gather %.3f other %.3f "
+            "total %.3f s, RSS %.2f GB",
+            _tm["read"], _tm["psd"], _tm["filter"], _tm["gather"],
+            _tt - sum(_tm.values()), _tt, _rss_gb(),
+        )
         if args.sync:
             evnt.barrier()
         tdiff = pycbc.gps_now() - t1

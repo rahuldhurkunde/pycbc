@@ -98,11 +98,24 @@ def disable_transparent_huge_pages():
         return False
 
 
+# Leaf options tried in turn for a tree whose gates the library cannot plan. The gates
+# need the expected signal power to spread over enough frequency bins of a leaf block;
+# short, high-mass top templates concentrate it in a narrow band, which longer blocks
+# resolve. The last resort searches without gates.
+LEAF_FALLBACKS = ({}, {"fft_lengths": [4096]}, {"fft_lengths": [8192]}, {"engine": "flat"})
+
+
+def _unplannable(err):
+    """Whether a library error says the gates of a tree cannot be planned."""
+    return "no localised correlation peak" in str(err)
+
+
 class _Top:
     """The persistent state of one top-level reference template's tree."""
 
     def __init__(self, index):
         self.index = int(index)
+        self.fallback = 0
         self.template = None
         self.band = None
         self.children = None
@@ -116,24 +129,60 @@ class _Top:
         self.num_templates = 0
 
 
-def split_groups(bank, n_workers):
-    """Share the leaf groups of ``bank`` between workers, balancing the
-    number of fine templates.
+def _groups_by_top(bank):
+    """{top index: level-1 group indices below it} for the active part of bank."""
+    bank._ensure_open()
+    active = {int(c) for c in bank.coarse_indices}
 
-    Every worker filters the few top-level templates itself (one FFT each per
-    stride) and the inner and leaf filters of its own groups only.
+    def below(level, index):
+        if level == 1:
+            return [int(index)] if int(index) in active else []
+        kids = bank.level_groups[level][str(int(index))]["fine_bank_index"][:]
+        return [g for k in kids for g in below(level - 1, int(k))]
+
+    return {int(t): below(bank.num_levels, int(t)) for t in bank.top_indices}
+
+
+def split_groups(bank, n_workers, chunk_fraction=0.25):
+    """Share the leaf groups of ``bank`` between workers, balancing the number
+    of fine templates while keeping each top template on as few workers as
+    possible.
+
+    Every worker filters the top templates above its groups (one FFT and its
+    buffers each, per stride), so spreading every top over every worker
+    multiplies that cost by the number of workers. Here a top whose templates
+    fit in a quarter of a worker's share stays whole on one worker; a larger
+    top is cut into pieces of about that size, in bank order. The pieces are
+    then handed out largest first, each to the least loaded worker.
 
     Returns a list with one sorted array of level-1 group indices per worker.
     """
-    bank._ensure_open()
-    groups = [int(c) for c in bank.coarse_indices]
-    counts = {c: bank.group_template_count(c, level=1) for c in groups}
+    counts = {}
+    units = []
+    total = 0
+    for top, groups in _groups_by_top(bank).items():
+        sizes = [bank.group_template_count(g, level=1) for g in groups]
+        counts.update(zip(groups, sizes))
+        total += sum(sizes)
+        units.append((top, groups, sizes))
+    piece = max(1.0, chunk_fraction * total / max(1, n_workers))
+    pieces = []
+    for top, groups, sizes in units:
+        cur, cur_n = [], 0
+        for g, n in zip(groups, sizes):
+            cur.append(g)
+            cur_n += n
+            if cur_n >= piece:
+                pieces.append((cur_n, top, cur))
+                cur, cur_n = [], 0
+        if cur:
+            pieces.append((cur_n, top, cur))
     shares = [[] for _ in range(n_workers)]
     loads = np.zeros(n_workers)
-    for c in sorted(groups, key=lambda c: (-counts[c], c)):
+    for n, top, groups in sorted(pieces, key=lambda x: (-x[0], x[1])):
         w = int(np.argmin(loads))
-        shares[w].append(c)
-        loads[w] += counts[c]
+        shares[w].extend(groups)
+        loads[w] += n
     return [np.array(sorted(s), dtype=int) for s in shares]
 
 
@@ -352,11 +401,41 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             node_id=top.index,
         )
         top.search = _mf_search.HierarchicalSearch(
-            [top.root], threshold=self.threshold, leaf_options=self.leaf_options
+            [top.root],
+            threshold=self.threshold,
+            leaf_options=dict(self.leaf_options, **LEAF_FALLBACKS[top.fallback]),
         )
         top.calibration_sigmasq = top.template.sigmasq(psd)
         top.parent_specs = {}
         top.fine_templates = {}
+
+    def _first_run(self, top, ifo, psd, inputs):
+        """Run a freshly calibrated tree, moving to the next leaf fallback (and
+        dropping what the failed attempt recorded) while the library cannot plan
+        its gates."""
+        while True:
+            saved = {k: len(v) for k, v in self._triggers[ifo].items()}
+            loudest = list(self._loudest)
+            counts = (self._npeaks, self._ntested)
+            try:
+                top.search.run(inputs, on_peaks=self._on_peaks)
+                return
+            except ValueError as err:
+                if not _unplannable(err) or top.fallback + 1 >= len(LEAF_FALLBACKS):
+                    raise
+            for k, v in self._triggers[ifo].items():
+                del v[saved.get(k, 0):]
+            self._loudest = loudest
+            self._npeaks, self._ntested = counts
+            top.fallback += 1
+            logger.info(
+                "Top template %d: gates cannot be planned with the default leaf "
+                "blocks; using %s",
+                top.index,
+                LEAF_FALLBACKS[top.fallback],
+            )
+            self._calibrate(top, ifo, psd)
+            self._select(top)
 
     def _select(self, top):
         """Point the inherited trigger code at one tree's state."""
@@ -417,7 +496,10 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
                     tags=[stilde],
                 )
             }
-            top.search.run(inputs, on_peaks=self._on_peaks)
+            if calibrated:
+                self._first_run(top, ifo, psd, inputs)
+            else:
+                top.search.run(inputs, on_peaks=self._on_peaks)
             # The leaf banks plan their gates on their first run
             if calibrated and self.release_planning_memory:
                 release_planning_memory()

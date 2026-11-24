@@ -937,6 +937,7 @@ class LiveCoincTimeslideBackgroundEstimator:
         ifar_remove_threshold=None,
         injection_veto_chunks=None,
         boundary_veto_window=0.1,
+        max_timeslide_offset=None,
         **kwargs,
     ):
         """
@@ -992,6 +993,14 @@ class LiveCoincTimeslideBackgroundEstimator:
             If a loud trigger falls within this many seconds of a chunk
             boundary, the neighbouring chunk is also flagged as loud.
             Default 0.1 s.
+        max_timeslide_offset: float or None
+            If given, background coincidences are formed only at time shifts
+            of at most this many seconds (|slide| <= offset // interval), as
+            in the offline search with follow-up triggers, and the background
+            time is that of these shifts only. For triggers that exist only
+            within a window around a trigger in the other detector (follow-up
+            triggers), the offset must not exceed half that window minus the
+            coincidence window. Default None: every shift the buffers allow.
         kwargs: dict
             Additional options for the statistic to use. See stat.py
             for more details on statistic options.
@@ -1037,6 +1046,34 @@ class LiveCoincTimeslideBackgroundEstimator:
             self.dets[ifos[0]].light_travel_time_to_detector(self.dets[ifos[1]])
             + coinc_window_pad
         )
+
+        # Bounded time slides (offline search with follow-up triggers)
+        self.max_slide = None
+        if max_timeslide_offset is not None:
+            if timeslide_interval <= 2.0 * self.time_window:
+                raise ValueError(
+                    f"The time slide interval ({timeslide_interval} s) must "
+                    "exceed twice the coincidence window "
+                    f"({2.0 * self.time_window:.4f} s)"
+                )
+            self.max_slide = int(max_timeslide_offset // timeslide_interval)
+            if self.max_slide < 1:
+                raise ValueError(
+                    f"The maximum time slide offset ({max_timeslide_offset} s) "
+                    f"is smaller than the slide interval ({timeslide_interval} s)"
+                )
+            logger.info(
+                "%s: time slides bounded to +/- %d x %.3f s; background time "
+                "%d x livetime, so IFARs saturate at about %.3g yr with %.0f s "
+                "of lookback",
+                ppdets(self.ifos, "-"),
+                self.max_slide,
+                timeslide_interval,
+                2 * self.max_slide,
+                conv.sec_to_year(2 * self.max_slide * self.lookback_time),
+                self.lookback_time,
+            )
+
         self.coincs = CoincExpireBuffer(self.buffer_size, self.ifos)
 
         self.singles = {}
@@ -1141,6 +1178,7 @@ class LiveCoincTimeslideBackgroundEstimator:
             statistic_refresh_rate=args.statistic_refresh_rate,
             ifar_remove_threshold=args.ifar_remove_threshold,
             injection_veto_chunks=injection_veto_chunks,
+            max_timeslide_offset=getattr(args, "max_timeslide_offset", None),
             **kwargs,
         )
 
@@ -1176,6 +1214,15 @@ class LiveCoincTimeslideBackgroundEstimator:
             "threshold, the analysis chunks containing "
             "its triggers are marked as loud and "
             "excluded from background estimation",
+        )
+        group.add_argument(
+            "--max-timeslide-offset",
+            type=float,
+            help="Form background coincidences only at time shifts of at "
+            "most this many seconds, and count only those shifts in the "
+            "background time (the offline search's bounded slides). "
+            "pycbc_live sets it from the follow-up window when the "
+            "hierarchical filter's follow-up is on. Default: every shift.",
         )
 
     @staticmethod
@@ -1231,10 +1278,25 @@ class LiveCoincTimeslideBackgroundEstimator:
         ifar_remove_threshold) and injection veto chunks — are not counted
         towards the background time because their triggers are removed from
         coincidence formation.
+
+        With bounded slides (``max_slide``), each shift s * interval for
+        0 < |s| <= max_slide overlaps the coincident livetime T over
+        T - |s| * interval, as ``timeslide_durations`` gives offline for one
+        segment: the background time is 2 * sum_s max(T - s * interval, 0),
+        with T the shorter of the detectors' livetimes.
         """
-        time = 1.0 / self.timeslide_interval
         all_loud = self.loud_chunks | self.active_injection_veto_chunks
         loud_time = len(all_loud) * self.analysis_block
+        if self.max_slide is not None:
+            if not self.singles:
+                return 0.0
+            coinc_time = min(
+                max(s.filled_time * self.analysis_block - loud_time, 0)
+                for s in self.singles.values()
+            )
+            shifts = numpy.arange(1, self.max_slide + 1) * self.timeslide_interval
+            return 2.0 * float(numpy.maximum(coinc_time - shifts, 0).sum())
+        time = 1.0 / self.timeslide_interval
         for ifo in self.singles:
             livetime = self.singles[ifo].filled_time * self.analysis_block
             # Clamp at zero: loud chunks can cover the whole filled buffer
@@ -1433,6 +1495,18 @@ class LiveCoincTimeslideBackgroundEstimator:
             trigs = results[fixed_ifo]
             # Calculate mchirp as a vectorized operation
             mchirps = conv.mchirp_from_mass1_mass2(trigs["mass1"], trigs["mass2"])
+            # Position of each new trigger in its template's buffer, counted
+            # from the end (1 = last): a template can receive several
+            # triggers per update (follow-up triggers), added in order.
+            tids = numpy.asarray(trigs["template_id"])
+            from_end = numpy.ones(len(tids), dtype=numpy.int64)
+            if len(tids) > 1:
+                order = numpy.argsort(tids, kind="stable")
+                st = tids[order]
+                starts = numpy.r_[0, numpy.flatnonzero(st[1:] != st[:-1]) + 1]
+                sizes = numpy.diff(numpy.r_[starts, len(st)])
+                rank = numpy.arange(len(st)) - numpy.repeat(starts, sizes)
+                from_end[order] = numpy.repeat(sizes, sizes) - rank
             # Loop over them one trigger at a time
             for i in range(len(trigs["end_time"])):
                 trig_stat = trigs["stat"][i]
@@ -1454,6 +1528,7 @@ class LiveCoincTimeslideBackgroundEstimator:
                     numpy.array(trig_time, ndmin=1, dtype=numpy.float64),
                     self.time_window,
                     self.timeslide_interval,
+                    max_slide=self.max_slide,
                 )
 
                 # Make a copy of the fixed ifo trig_stat for each coinc.
@@ -1503,11 +1578,11 @@ class LiveCoincTimeslideBackgroundEstimator:
 
                 # Save the template and trigger ids to keep association
                 # to singles. The trigger was just added so it must be in
-                # the last position: we mark this with -1 so the
-                # slicing picks the right point
+                # the last positions: we mark it with its (negative)
+                # position from the end so the slicing picks the right point
                 template_ids.append(numpy.zeros(len(c)) + template)
                 trigger_ids[shift_ifo].append(i1)
-                trigger_ids[fixed_ifo].append(numpy.zeros(len(c)) - 1)
+                trigger_ids[fixed_ifo].append(numpy.zeros(len(c)) - from_end[i])
 
         cstat = numpy.concatenate(cstat)
         template_ids = numpy.concatenate(template_ids).astype(numpy.int32)

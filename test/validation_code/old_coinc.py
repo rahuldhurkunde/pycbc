@@ -1098,6 +1098,18 @@ class LiveCoincTimeslideBackgroundEstimator:
 
             oifo = self.ifos[1] if self.ifos[0] == ifo else self.ifos[0]
 
+            # Position of each new trigger in its template buffer, counted
+            # from the end (1 = last): a template can receive several
+            # triggers in one update
+            tids = numpy.asarray(trigs["template_id"])
+            from_end = numpy.ones(len(tids), dtype=numpy.int64)
+            if len(tids) > 1:
+                order = numpy.argsort(tids, kind="stable")
+                st = tids[order]
+                starts = numpy.r_[0, numpy.flatnonzero(st[1:] != st[:-1]) + 1]
+                sizes = numpy.diff(numpy.r_[starts, len(st)])
+                rank = numpy.arange(len(st)) - numpy.repeat(starts, sizes)
+                from_end[order] = numpy.repeat(sizes, sizes) - rank
             for i in range(len(trigs["end_time"])):
                 trig_stat = trigs["stat"][i]
                 trig_time = trigs["end_time"][i]
@@ -1142,7 +1154,7 @@ class LiveCoincTimeslideBackgroundEstimator:
                 # slicing picks the right point
                 template_ids.append(numpy.zeros(len(c)) + template)
                 trigger_ids[oifo].append(i1)
-                trigger_ids[ifo].append(numpy.zeros(len(c)) - 1)
+                trigger_ids[ifo].append(numpy.zeros(len(c)) - from_end[i])
 
         cstat = numpy.concatenate(cstat)
         template_ids = numpy.concatenate(template_ids).astype(numpy.int32)

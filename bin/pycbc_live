@@ -38,7 +38,7 @@ from mpi4py import MPI
 import pycbc.waveform.bank
 from pycbc import conversions as conv
 from pycbc import fft, makedir, mchirp_area, scheme, version, waveform
-from pycbc.detector import ppdets
+from pycbc.detector import Detector, ppdets
 from pycbc.events.coinc import LiveCoincTimeslideBackgroundEstimator as Coincer
 from pycbc.events.ranking import newsnr
 from pycbc.events.single import LiveSingle
@@ -1376,6 +1376,39 @@ hier_group.add_argument(
     help="Length in seconds of the bins in which the search reports one peak "
     "per template. Default 1.",
 )
+hier_group.add_argument(
+    "--hier-followup-window",
+    type=float,
+    default=0,
+    help="Follow up every primary trigger in the other detectors, as the "
+    "offline FIR search does: filter the same template again over a window of "
+    "this many seconds centred on the primary, without gates, and keep its "
+    "peaks as follow-up triggers (is_followup). With background estimation, "
+    "time slides are then bounded to half the window minus the coincidence "
+    "window (see --max-timeslide-offset). Half the window must not exceed "
+    "--analysis-chunk: the part after the newest data is filtered at the next "
+    "stride. Default 0 (off).",
+)
+hier_group.add_argument(
+    "--hier-followup-bin-width",
+    type=float,
+    default=0.025,
+    help="Bin width in seconds of the follow-up window (one peak per bin). "
+    "Default 0.025.",
+)
+hier_group.add_argument(
+    "--hier-followup-keep-loudest",
+    type=int,
+    default=50,
+    help="Keep the loudest this many follow-up peaks per window (0: all). "
+    "Default 50.",
+)
+hier_group.add_argument(
+    "--hier-followup-snr-threshold",
+    type=float,
+    default=0.0,
+    help="Minimum SNR of a follow-up peak. Default 0.",
+)
 mchirp_area.insert_args(parser)
 livepau.insert_live_pastro_option_group(parser)
 insert_gracedb_option_group(parser)
@@ -1388,6 +1421,11 @@ Coincer.verify_args(args, parser)
 
 if args.output_background is not None and len(args.output_background) != 2:
     parser.error("--output-background takes two parameters: period and path")
+if args.hier_followup_window:
+    if not args.hier_filter:
+        parser.error("--hier-followup-window requires --hier-filter")
+    if args.hier_followup_window / 2 > args.analysis_chunk:
+        parser.error("--hier-followup-window must not exceed twice --analysis-chunk")
 if not args.enable_gracedb_upload and args.enable_single_detector_upload:
     parser.error(
         "You are not allowed to enable single ifo upload without the "
@@ -1430,6 +1468,33 @@ logger.info("Analyzing data from detectors %s", ppdets(evnt.ifos))
 logger.info("Using %s for localization only", ppdets(evnt.skymap_only_ifos))
 
 analyze_singles = LiveSingle.verify_args(args, parser, evnt.trigg_ifos)
+
+if (
+    args.hier_followup_window
+    and args.enable_background_estimation
+    and args.max_timeslide_offset is None
+):
+    # Follow-up triggers exist only in [-half, wlen - half) samples around a
+    # primary in the other detector (LiveHierMatchedFilter's window), so a
+    # shifted coincidence is complete only up to that, less the coincidence
+    # window: the offline search's bound (pycbc_coinc_findtrigs).
+    fu_bins = max(1, round(args.hier_followup_bin_width * args.sample_rate))
+    fu_num = max(1, int(round(args.hier_followup_window / args.hier_followup_bin_width)))
+    fu_half = (fu_num // 2) * fu_bins + fu_bins // 2
+    fu_reach = min(fu_half, fu_num * fu_bins - fu_half) / float(args.sample_rate)
+    max_light_travel = max(
+        (
+            Detector(a).light_travel_time_to_detector(Detector(b))
+            for a, b in itertools.combinations(evnt.trigg_ifos, 2)
+        ),
+        default=0.0,
+    )
+    args.max_timeslide_offset = fu_reach - (max_light_travel + args.coinc_window_pad)
+    logger.info(
+        "Follow-up window %.3f s: time slides bounded to %.4f s",
+        fu_num * fu_bins / float(args.sample_rate),
+        args.max_timeslide_offset,
+    )
 
 # include MPI rank and functional description into proctitle
 task_name = "root" if evnt.rank == 0 else "filtering"
@@ -1606,6 +1671,7 @@ with ctx:
 
         results = {}
         evnt.live_detectors = set()
+        to_filter = []
         _tm = dict.fromkeys(("read", "psd", "filter", "gather"), 0.0)
         _ts = time.perf_counter()
 
@@ -1636,13 +1702,24 @@ with ctx:
             if status is True:
                 if ifo not in evnt.skymap_only_ifos:
                     evnt.live_detectors.add(ifo)
-                    if evnt.rank > 0:
+                    if evnt.rank > 0 and args.hier_followup_window:
+                        # filtered below, every detector in one search
+                        to_filter.append(ifo)
+                    elif evnt.rank > 0:
                         logger.info("Filtering %s", ifo)
                         _t0 = time.perf_counter()
                         results[ifo] = mf.process_data(data_reader[ifo])
                         _tm["filter"] += time.perf_counter() - _t0
             else:
                 logger.info("Insufficient data for %s analysis", ifo)
+
+        if to_filter:
+            logger.info("Filtering %s", ppdets(to_filter))
+            _t0 = time.perf_counter()
+            results.update(
+                mf.process_data_multi({ifo: data_reader[ifo] for ifo in to_filter})
+            )
+            _tm["filter"] += time.perf_counter() - _t0
 
         if evnt.rank > 0:
             _t0 = time.perf_counter()
@@ -1751,7 +1828,17 @@ with ctx:
 
             # Check for singles
             if analyze_singles:
-                evnt.check_singles(results, psds)
+                # Follow-up triggers are sub-threshold by design: singles
+                # are judged on the primary triggers only
+                sngl_results = {
+                    ifo: (
+                        {k: v[~r["is_followup"]] for k, v in r.items()}
+                        if "is_followup" in r
+                        else r
+                    )
+                    for ifo, r in results.items()
+                }
+                evnt.check_singles(sngl_results, psds)
 
             gates = {ifo: data_reader[ifo].gate_params for ifo in data_reader}
 

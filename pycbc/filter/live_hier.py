@@ -224,6 +224,22 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
     release_planning_memory : bool, optional
         Free the library's gate-planning caches after each tree is
         calibrated (see ``release_planning_memory``). Default True.
+    followup_window : float, optional
+        Length in seconds of the follow-up window, as in the offline search
+        (``--followup-num-bins`` x ``--followup-bin-width``): around every
+        primary trigger in one detector, the same template is filtered again
+        in each other detector over this window, centred on the primary,
+        without the leaf gates. Its peaks are recorded as follow-up triggers
+        (``is_followup``), whatever their SNR above
+        ``followup_snr_threshold``. Requires ``process_data_multi``. Half the
+        window must not exceed one stride: the part of a window after the
+        newest data is filtered at the next stride. Default None (off).
+    followup_bin_width : float
+        Bin width in seconds of the follow-up window: one peak per bin.
+    followup_keep_loudest : int, optional
+        Keep only this many of the loudest follow-up peaks per window.
+    followup_snr_threshold : float
+        Minimum SNR of a follow-up peak. Default 0.
     """
 
     def __init__(
@@ -244,6 +260,10 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         snr_abort_threshold=None,
         newsnr_threshold=None,
         max_triggers_in_batch=None,
+        followup_window=None,
+        followup_bin_width=0.025,
+        followup_keep_loudest=None,
+        followup_snr_threshold=0.0,
     ):
         # The parent constructor needs offline segments; set what its
         # methods use directly instead.
@@ -268,6 +288,38 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         self._batch = None
         self._triggers = {}
         self._followup = {}
+
+        # Follow-up of primary triggers in the other detectors (offline's
+        # _follow_up_secondaries, split across strides at the data edge)
+        self.live_followup = bool(followup_window)
+        self.followup_bins = max(1, round(followup_bin_width * self.sample_rate))
+        self.followup_num_bins = (
+            max(1, int(round(followup_window / followup_bin_width)))
+            if self.live_followup
+            else 0
+        )
+        self.followup_len = self.followup_bins * self.followup_num_bins
+        # Offset of a window's start before the primary, as offline
+        self.followup_half = (
+            (self.followup_num_bins // 2) * self.followup_bins
+            + self.followup_bins // 2
+        )
+        self.followup_window = self.followup_len / self.sample_rate
+        self.followup_keep_loudest = followup_keep_loudest
+        self.followup_threshold = float(followup_snr_threshold or 0.0)
+        # Samples of every series computed before the stride: the windows
+        # reach back followup_half, and a follow-up trigger's chisq reads up
+        # to one leaf block (at most 4 s) around it.
+        self.followup_back = (
+            self.followup_half + self.followup_bins + int(4 * self.sample_rate)
+            if self.live_followup
+            else 0
+        )
+        self._pid = 0                 # primary trigger ids, never reused
+        self._carry_pids = set()      # last stride's primaries with pending windows
+        self._pending = collections.defaultdict(list)  # (top, leaf) -> windows
+        self._new_pending = []
+        self._t0 = {}                 # GPS time of sample 0 of each detector's segment
 
         exact_dec = float(bank.sample_rate) / self.sample_rate
         self.decimation = round(exact_dec)
@@ -301,7 +353,7 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         self.chain = SignalConsistencyChain(power, sg_chisq, steps=steps)
         self.veto_callback = self.chain.values if steps else None
         self.power_do = power.do
-        self._loudest = []
+        self._loudest = {}
         self._npeaks = 0
         self._ntested = 0
 
@@ -361,6 +413,10 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             snr_abort_threshold=args.snr_abort_threshold,
             newsnr_threshold=args.newsnr_threshold,
             max_triggers_in_batch=args.max_triggers_in_batch,
+            followup_window=args.hier_followup_window or None,
+            followup_bin_width=args.hier_followup_bin_width,
+            followup_keep_loudest=args.hier_followup_keep_loudest or None,
+            followup_snr_threshold=args.hier_followup_snr_threshold,
         )
 
     def _build_tree(self, top):
@@ -404,6 +460,9 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             [top.root],
             threshold=self.threshold,
             leaf_options=dict(self.leaf_options, **LEAF_FALLBACKS[top.fallback]),
+            # The windows hook tells the search windows (extra 0) from the
+            # spans the series must cover (extra = context) by this
+            context=1 if self.live_followup else 0,
         )
         top.calibration_sigmasq = top.template.sigmasq(psd)
         top.parent_specs = {}
@@ -414,19 +473,25 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         dropping what the failed attempt recorded) while the library cannot plan
         its gates."""
         while True:
-            saved = {k: len(v) for k, v in self._triggers[ifo].items()}
-            loudest = list(self._loudest)
+            saved = {
+                c: {k: len(v) for k, v in trigs.items()}
+                for c, trigs in self._triggers.items()
+            }
+            loudest = {c: list(h) for c, h in self._loudest.items()}
             counts = (self._npeaks, self._ntested)
+            npending = len(self._new_pending)
             try:
-                top.search.run(inputs, on_peaks=self._on_peaks)
+                top.search.run(inputs, windows=self._windows, on_peaks=self._on_peaks)
                 return
             except ValueError as err:
                 if not _unplannable(err) or top.fallback + 1 >= len(LEAF_FALLBACKS):
                     raise
-            for k, v in self._triggers[ifo].items():
-                del v[saved.get(k, 0):]
+            for c, trigs in self._triggers.items():
+                for k, v in trigs.items():
+                    del v[saved.get(c, {}).get(k, 0):]
             self._loudest = loudest
             self._npeaks, self._ntested = counts
+            del self._new_pending[npending:]
             top.fallback += 1
             logger.info(
                 "Top template %d: gates cannot be planned with the default leaf "
@@ -453,53 +518,96 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         LiveBatchMatchedFilter returns, or False if the stride is aborted.
         """
         ifo = data_reader.detector
+        return self.process_data_multi({ifo: data_reader})[ifo]
+
+    def process_data_multi(self, data_readers):
+        """Filter the newest stride of several detectors' data together: one
+        search per top template over every detector, so that each primary
+        trigger can be followed up in the other detectors.
+
+        Parameters
+        ----------
+        data_readers : dict
+            ``{ifo: StrainBuffer}``, each advanced to the stride and with a
+            PSD.
+
+        Returns
+        -------
+        dict
+            ``{ifo: trigger dict or False}``, the trigger dicts as
+            LiveBatchMatchedFilter returns them, with an ``is_followup``
+            column when the follow-up is on; False where the stride is
+            aborted.
+        """
         tprep = time.perf_counter()
-        stilde = data_reader.overwhitened_data(self.delta_f)
+        # Sorted: the gates are calibrated on the first detector's PSD, the
+        # same one on every worker
+        ifos = sorted(data_readers)
+        stildes, psds, spans = {}, {}, {}
+        for ifo in ifos:
+            reader = data_readers[ifo]
+            stilde = reader.overwhitened_data(self.delta_f)
+            nfull = (len(stilde) - 1) * 2
+            valid_end = int(nfull - reader.trim_padding)
+            valid_start = int(valid_end - reader.blocksize * reader.sample_rate)
+            if valid_start < self.followup_back:
+                raise ValueError(
+                    "The filter segment is too short for the follow-up window: "
+                    f"{valid_start} samples precede the stride, "
+                    f"{self.followup_back} are needed"
+                )
+            # The live buffer hands out overwhitened data, which is what the
+            # search takes as input; the tag is what the trigger code reads
+            stilde.overwhitened = stilde
+            stilde.analyze = slice(valid_start, valid_end)
+            stilde.cumulative_index = valid_start
+            stildes[ifo] = stilde
+            psds[ifo] = stilde.psd
+            spans[ifo] = (valid_start, valid_end)
+            self._t0[ifo] = float(reader.start_time) - valid_start / self.sample_rate
         tprep = time.perf_counter() - tprep
-        psd = stilde.psd
-        nfull = (len(stilde) - 1) * 2
-        valid_end = int(nfull - data_reader.trim_padding)
-        valid_start = int(valid_end - data_reader.blocksize * data_reader.sample_rate)
 
-        # The live buffer hands out overwhitened data, which is what the
-        # search takes as input; the tag is what the trigger code reads
-        stilde.overwhitened = stilde
-        stilde.analyze = slice(valid_start, valid_end)
-        stilde.cumulative_index = valid_start
-
-        self.instruments = [ifo]
-        self._triggers = {ifo: collections.defaultdict(list)}
-        self._followup = {ifo: 0}
+        self.instruments = ifos
+        self._spans = spans
+        self._triggers = {ifo: collections.defaultdict(list) for ifo in ifos}
+        self._followup = dict.fromkeys(ifos, 0)
         self._decimated_psds.clear()
-        self._loudest = []
+        self._loudest = {ifo: [] for ifo in ifos}
         self._npeaks = self._ntested = 0
+        self._new_pending = []
         veto_time = sum(self.chain.stage_times.values())
         dt = 1.0 / self.sample_rate
         t0 = time.perf_counter()
         for top in self.tops:
-            sigmasq = top.template.sigmasq(psd)
+            sigmasq = {ifo: top.template.sigmasq(psds[ifo]) for ifo in ifos}
             calibrated = False
             if top.search is None or (
                 self.recalibrate_difference is not None
-                and abs(sigmasq / top.calibration_sigmasq - 1)
+                and max(abs(s / top.calibration_sigmasq - 1) for s in sigmasq.values())
                 > self.recalibrate_difference
             ):
-                self._calibrate(top, ifo, psd)
+                self._calibrate(top, ifos[0], psds[ifos[0]])
                 calibrated = True
             self._select(top)
-            scale = 2.0 * self.delta_f * dt / (np.sqrt(sigmasq) * self.decimation)
-            inputs = {
-                ifo: _mf_search.BlockInput(
-                    [stilde],
-                    [(valid_start, valid_end)],
-                    lambda _root, _chunk, scale=scale: scale,
-                    tags=[stilde],
+            self._current_top = top
+            inputs = {}
+            for ifo in ifos:
+                scale = 2.0 * self.delta_f * dt / (
+                    np.sqrt(sigmasq[ifo]) * self.decimation
                 )
-            }
+                # The series are computed from followup_back before the
+                # stride (see _windows); peaks are searched in the stride.
+                vs, ve = spans[ifo]
+                inputs[ifo] = _mf_search.BlockInput(
+                    [stildes[ifo]],
+                    [(vs - self.followup_back, ve)],
+                    lambda _root, _chunk, scale=scale: scale,
+                    tags=[stildes[ifo]],
+                )
             if calibrated:
-                self._first_run(top, ifo, psd, inputs)
+                self._first_run(top, ifos[0], psds[ifos[0]], inputs)
             else:
-                top.search.run(inputs, on_peaks=self._on_peaks)
+                top.search.run(inputs, windows=self._windows, on_peaks=self._on_peaks)
             # The leaf banks plan their gates on their first run
             if calibrated and self.release_planning_memory:
                 release_planning_memory()
@@ -508,38 +616,139 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         self._batch = None
         logger.info(
             "%s hierarchical filter: data %.3f s, filter %.3f s (of which "
-            "vetoes %.3f s), %d peaks, %d tested",
-            ifo,
+            "vetoes %.3f s), %d peaks, %d tested, %d follow-up windows",
+            ",".join(ifos),
             tprep,
             time.perf_counter() - t0,
             sum(self.chain.stage_times.values()) - veto_time,
             self._npeaks,
             self._ntested,
+            sum(self._followup.values()),
         )
 
         trigs = {
-            col: np.concatenate(arrs)
-            for col, arrs in self._triggers[ifo].items()
-            if arrs
+            ifo: {
+                col: np.concatenate(arrs)
+                for col, arrs in self._triggers[ifo].items()
+                if arrs
+            }
+            for ifo in ifos
         }
-        return self._results(trigs, data_reader, valid_start, valid_end)
+        return self._results(trigs, data_readers, spans)
+
+    def _windows(self, leaf, chunk, channel, extra):
+        """The search's ``windows`` hook. Peaks are searched in the stride
+        (``extra`` = 0); the series the leaves read, which the search computes
+        over the windows widened by ``extra``, start followup_back samples
+        before it, so that the follow-up windows can be filtered."""
+        if not self.live_followup:
+            return None
+        vs, ve = self._spans[channel]
+        if extra == 0:
+            return [(vs, ve)]
+        return [(vs - self.followup_back, ve)]
 
     def _on_peaks(self, ctx):
         """Record the peaks of one leaf group that can still be among the
-        loudest of the stride, with their signal-consistency values."""
+        loudest of the stride, with their signal-consistency values; follow
+        them up in the other detectors, and finish the follow-up windows the
+        last stride left open for this leaf group."""
         self._fine_correlations.clear()
         self._ref_blocks.clear()
+        top = self._current_top
         for ifo, res in ctx.peaks.items():
-            res = self._thin(ctx, res)
-            if res is not None:
-                self._record_triggers(ctx, ifo, res)
+            res = self._thin(ctx, ifo, res)
+            if res is None:
+                continue
+            ids_local, t_idxs = self._record_triggers(ctx, ifo, res)
+            n = len(ids_local)
+            if n == 0:
+                continue
+            pids = np.arange(self._pid, self._pid + n, dtype=np.int64)
+            self._pid += n
+            self._triggers[ifo]["pid"].append(pids)
+            if self.live_followup:
+                for other in ctx.channels:
+                    if other != ifo:
+                        self._follow_up(ctx, top, ifo, other, ids_local, t_idxs, pids)
+        if self.live_followup:
+            # Read, not popped: a leaf fallback in _first_run runs them again
+            for ifo_b, local_id, a0, a1, pid in self._pending.get(
+                (top.index, ctx.leaf.node_id), ()
+            ):
+                if ifo_b not in self._t0:
+                    continue
+                g = round(self._t0[ifo_b] * self.sample_rate)
+                self._refilter(ctx, ifo_b, local_id, a0 - g, a1 - g, pid)
 
-    def _thin(self, ctx, res):
+    def _follow_up(self, ctx, top, ifo_a, ifo_b, ids, t_idxs, pids):
+        """Filter the follow-up windows of primaries in ifo_a in ifo_b, as
+        offline (``_follow_up_secondaries``): a window of followup_num_bins
+        bins starting followup_half samples before the primary. The bins up
+        to the newest data are filtered now, the rest at the next stride."""
+        bs, wlen = self.followup_bins, self.followup_len
+        ve = self._spans[ifo_b][1]
+        shift = round((self._t0[ifo_a] - self._t0[ifo_b]) * self.sample_rate)
+        g = round(self._t0[ifo_b] * self.sample_rate)
+        for local_id, t_a, pid in zip(ids, t_idxs, pids):
+            start = shift + int(t_a) - self.followup_half
+            stop = start + wlen
+            now = start + max(0, min(wlen, (ve - start) // bs * bs))
+            if now > start:
+                self._refilter(ctx, ifo_b, int(local_id), start, now, int(pid))
+            if stop > now:
+                # In absolute samples: the next stride's segment starts later
+                self._new_pending.append(
+                    (
+                        (top.index, ctx.leaf.node_id),
+                        (ifo_b, int(local_id), g + now, g + stop, int(pid)),
+                    )
+                )
+
+    def _refilter(self, ctx, ifo_b, local_id, start, stop, pid):
+        """Filter one template of this leaf group over samples [start, stop)
+        of ifo_b's series, without gates, and record the loudest peaks as
+        follow-up triggers of primary ``pid``."""
+        if ifo_b not in ctx.channels:
+            return
+        # A gap in the data can move a pending window off the series
+        vs, ve = self._spans[ifo_b]
+        lo = vs - self.followup_back
+        bs = self.followup_bins
+        if start < lo:
+            start += -(-(lo - start) // bs) * bs
+        stop = min(stop, ve)
+        nbins = (stop - start) // bs
+        if nbins < 1:
+            return
+        stop = start + nbins * bs
+        self._followup[ifo_b] += 1
+        res = ctx.refilter(
+            ifo_b,
+            windows=slice(start, stop),
+            binsize=bs,
+            threshold=self.followup_threshold,
+            template_index=local_id,
+        )
+        if not res.snr.size:
+            return
+        keep = self.followup_keep_loudest
+        if keep:
+            # The window's share of followup_keep_loudest
+            keep = max(1, -(-keep * nbins // self.followup_num_bins))
+            if res.snr.size > keep:
+                idx = np.sort(np.argpartition(np.abs(res.snr), -keep)[-keep:])
+                res = type(res)(*(arr[idx] for arr in res))
+        ids, _ = self._record_triggers(ctx, ifo_b, res, is_followup=True)
+        if len(ids):
+            self._triggers[ifo_b]["pid"].append(np.full(len(ids), pid, dtype=np.int64))
+
+    def _thin(self, ctx, ifo, res):
         """Keep, of one leaf group's peaks, the loudest per template, and
         of those only the ones no quieter than the
-        ``max_triggers_in_batch``-th loudest seen so far in this stride: no
-        other peak can be in the stride's output. Returns None if none are
-        left."""
+        ``max_triggers_in_batch``-th loudest seen so far in this stride in
+        this detector: no other peak can be in the stride's output. Returns
+        None if none are left."""
         n = len(res.template_indices)
         self._npeaks += n
         if n == 0:
@@ -557,87 +766,140 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         keep = order[first]
         nmax = self.max_triggers_in_batch
         if nmax:
-            if len(self._loudest) >= nmax:
-                keep = keep[snr[keep] >= self._loudest[0]]
+            loudest = self._loudest.setdefault(ifo, [])
+            if len(loudest) >= nmax:
+                keep = keep[snr[keep] >= loudest[0]]
             for value in snr[keep]:
-                if len(self._loudest) < nmax:
-                    heapq.heappush(self._loudest, float(value))
-                elif value > self._loudest[0]:
-                    heapq.heapreplace(self._loudest, float(value))
+                if len(loudest) < nmax:
+                    heapq.heappush(loudest, float(value))
+                elif value > loudest[0]:
+                    heapq.heapreplace(loudest, float(value))
         if len(keep) == 0:
             return None
         keep = np.sort(keep)
         self._ntested += len(keep)
         return type(res)(*(arr[keep] for arr in res))
 
-    def _results(self, trigs, data_reader, valid_start, valid_end):
-        """Reduce the recorded triggers to the loudest per fine template in
-        the stride and format them as LiveBatchMatchedFilter does."""
-        n = len(trigs.get("template_id", ()))
-        if n:
-            # loudest per template
-            snr_abs = np.abs(trigs["snr"])
-            order = np.lexsort((-snr_abs, trigs["template_id"]))
-            tids = trigs["template_id"][order]
-            first = np.ones(len(order), dtype=bool)
-            first[1:] = tids[1:] != tids[:-1]
-            sel = order[first]
-        else:
-            sel = np.zeros(0, dtype=np.int64)
+    @staticmethod
+    def _reduced_chisq(trigs, sel):
+        """Reduced power chisq of the rows ``sel`` (0 where not computed)."""
+        chisq = np.zeros(len(sel), dtype=np.float32)
+        if len(sel) and "chisq" in trigs:
+            dof = trigs["chisq_dof"][sel]
+            done = dof > 0
+            chisq[done] = trigs["chisq"][sel][done] / dof[done]
+        return chisq
 
-        snr = trigs["snr"][sel] if n else np.zeros(0, dtype=np.complex64)
-        if (
-            self.snr_abort_threshold is not None
-            and len(snr)
-            and np.abs(snr).max() > self.snr_abort_threshold
-        ):
-            logger.info(
-                "We are seeing some *really* high SNRs, let's "
-                "assume they aren't signals and just give up"
+    def _results(self, trigs, data_readers, spans):
+        """Reduce each detector's primary triggers to the loudest per fine
+        template in the stride, cap and cut them as LiveBatchMatchedFilter
+        does, keep the follow-up triggers of the primaries left, and format
+        them as LiveBatchMatchedFilter does."""
+        out, rows = {}, {}
+        survivors = set()
+        for ifo in data_readers:
+            tr = trigs.get(ifo, {})
+            n = len(tr.get("template_id", ()))
+            fup = tr["is_followup"].astype(bool) if n else np.zeros(0, dtype=bool)
+            prim = np.flatnonzero(~fup)
+            if len(prim):
+                # loudest per template
+                snr_abs = np.abs(tr["snr"][prim])
+                order = np.lexsort((-snr_abs, tr["template_id"][prim]))
+                tids = tr["template_id"][prim][order]
+                first = np.ones(len(order), dtype=bool)
+                first[1:] = tids[1:] != tids[:-1]
+                sel = prim[order[first]]
+            else:
+                sel = np.zeros(0, dtype=np.int64)
+            snr = np.abs(tr["snr"][sel]) if len(sel) else np.zeros(0)
+            if (
+                self.snr_abort_threshold is not None
+                and len(snr)
+                and snr.max() > self.snr_abort_threshold
+            ):
+                logger.info(
+                    "We are seeing some *really* high SNRs in %s, let's "
+                    "assume they aren't signals and just give up",
+                    ifo,
+                )
+                out[ifo] = False
+                continue
+            if self.max_triggers_in_batch and len(sel) > self.max_triggers_in_batch:
+                sel = sel[np.argsort(snr)[::-1][: self.max_triggers_in_batch]]
+            if self.newsnr_threshold and self.power_do and len(sel):
+                nsnr = ranking.newsnr(np.abs(tr["snr"][sel]), self._reduced_chisq(tr, sel))
+                sel = sel[nsnr >= self.newsnr_threshold]
+            rows[ifo] = sel
+            if len(sel) and "pid" in tr:
+                survivors.update(tr["pid"][sel].tolist())
+
+        # Follow-up triggers of the primaries left: this stride's, and last
+        # stride's for the windows' second parts
+        if self.live_followup:
+            parents = np.fromiter(survivors | self._carry_pids, dtype=np.int64)
+            for ifo, sel in rows.items():
+                tr = trigs.get(ifo, {})
+                if len(tr.get("template_id", ())):
+                    fup = np.flatnonzero(
+                        tr["is_followup"].astype(bool) & np.isin(tr["pid"], parents)
+                    )
+                    rows[ifo] = np.concatenate([sel, fup])
+            # Windows to finish next stride, of the primaries left only
+            self._pending = collections.defaultdict(list)
+            carry = set()
+            for key, win in self._new_pending:
+                if win[4] in survivors:
+                    self._pending[key].append(win)
+                    carry.add(win[4])
+            self._carry_pids = carry
+            self._new_pending = []
+
+        for ifo, sel in rows.items():
+            out[ifo] = self._format(
+                trigs.get(ifo, {}), sel, data_readers[ifo], spans[ifo][0]
             )
-            return False
+        return out
 
-        if self.max_triggers_in_batch and len(sel) > self.max_triggers_in_batch:
-            keep = np.argsort(np.abs(snr))[::-1][: self.max_triggers_in_batch]
-            sel, snr = sel[keep], snr[keep]
-
+    def _format(self, trigs, sel, data_reader, valid_start):
+        """The trigger dict of LiveBatchMatchedFilter for rows ``sel``."""
         m = len(sel)
         fids = (
             trigs["template_id"][sel].astype(np.int64)
-            if n
+            if m
             else np.zeros(0, dtype=np.int64)
         )
         result = {
             key: self.param_table[key][fids] for key in self.param_table.dtype.names
         }
+        snr = trigs["snr"][sel] if m else np.zeros(0, dtype=np.complex64)
         result["snr"] = np.abs(snr).astype(np.float32)
         result["coa_phase"] = np.angle(snr).astype(np.float32)
-        tidx = trigs["time_index"][sel] if n else np.zeros(0, dtype=np.int64)
+        tidx = trigs["time_index"][sel] if m else np.zeros(0, dtype=np.int64)
         result["end_time"] = data_reader.start_time + (tidx - valid_start) / float(
             data_reader.sample_rate
         )
         result["template_id"] = fids.astype(np.uint64)
         result["sigmasq"] = (
             trigs["sigmasq"][sel].astype(np.float32)
-            if n
+            if m
             else np.zeros(0, dtype=np.float32)
         )
-        result["chisq"] = np.zeros(m, dtype=np.float32)
+        result["chisq"] = self._reduced_chisq(trigs, sel)
         result["chisq_dof"] = np.zeros(m, dtype=np.uint32)
         result["sg_chisq"] = np.ones(m, dtype=np.float32)
-        if n and "chisq" in trigs:
+        if m and "chisq_dof" in trigs:
             dof = trigs["chisq_dof"][sel]
             done = dof > 0
-            result["chisq"][done] = trigs["chisq"][sel][done] / dof[done]
             result["chisq_dof"][done] = dof[done]
-        if n and "sg_chisq" in trigs:
+        if m and "sg_chisq" in trigs:
             result["sg_chisq"] = trigs["sg_chisq"][sel].astype(np.float32)
-        if self.newsnr_threshold and self.power_do:
-            keep = (
-                ranking.newsnr(result["snr"], result["chisq"])
-                >= self.newsnr_threshold
+        if self.live_followup:
+            result["is_followup"] = (
+                trigs["is_followup"][sel].astype(bool)
+                if m
+                else np.zeros(0, dtype=bool)
             )
-            result = {key: val[keep] for key, val in result.items()}
         return result
 
 

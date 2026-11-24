@@ -938,6 +938,7 @@ class LiveCoincTimeslideBackgroundEstimator:
         injection_veto_chunks=None,
         boundary_veto_window=0.1,
         max_timeslide_offset=None,
+        lookback_time=None,
         **kwargs,
     ):
         """
@@ -1001,6 +1002,11 @@ class LiveCoincTimeslideBackgroundEstimator:
             within a window around a trigger in the other detector (follow-up
             triggers), the offset must not exceed half that window minus the
             coincidence window. Default None: every shift the buffers allow.
+        lookback_time: float or None
+            How long in seconds single triggers (and background coincidences)
+            are kept. Default None: the livetime whose background time is
+            ifar_limit, sqrt(ifar_limit * timeslide_interval) for all shifts,
+            (ifar_limit + interval M (M + 1)) / 2M for M bounded shifts.
         kwargs: dict
             Additional options for the statistic to use. See stat.py
             for more details on statistic options.
@@ -1035,11 +1041,6 @@ class LiveCoincTimeslideBackgroundEstimator:
         if len(self.ifos) != 2:
             raise ValueError("Only a two ifo analysis is supported at this time")
 
-        self.lookback_time = (
-            ifar_limit / conv.sec_to_year(1.0) * timeslide_interval
-        ) ** 0.5
-        self.buffer_size = int(numpy.ceil(self.lookback_time / analysis_block))
-
         self.dets = {ifo: Detector(ifo) for ifo in ifos}
 
         self.time_window = (
@@ -1062,17 +1063,43 @@ class LiveCoincTimeslideBackgroundEstimator:
                     f"The maximum time slide offset ({max_timeslide_offset} s) "
                     f"is smaller than the slide interval ({timeslide_interval} s)"
                 )
-            logger.info(
-                "%s: time slides bounded to +/- %d x %.3f s; background time "
-                "%d x livetime, so IFARs saturate at about %.3g yr with %.0f s "
-                "of lookback",
-                ppdets(self.ifos, "-"),
-                self.max_slide,
-                timeslide_interval,
-                2 * self.max_slide,
-                conv.sec_to_year(2 * self.max_slide * self.lookback_time),
-                self.lookback_time,
+
+        # How long triggers are kept: the livetime whose background time
+        # (see background_time) is ifar_limit, unless given
+        ifar_limit_s = ifar_limit / conv.sec_to_year(1.0)
+        if lookback_time is not None:
+            self.lookback_time = float(lookback_time)
+        elif self.max_slide is None:
+            # all shifts: background time = T^2 / interval
+            self.lookback_time = (ifar_limit_s * timeslide_interval) ** 0.5
+        else:
+            # bounded shifts: background time = 2 M T - interval M (M + 1)
+            m = self.max_slide
+            self.lookback_time = (
+                ifar_limit_s + timeslide_interval * m * (m + 1)
+            ) / (2.0 * m)
+        self.buffer_size = int(numpy.ceil(self.lookback_time / analysis_block))
+        if self.max_slide is None:
+            ifar_reach = self.lookback_time**2 / timeslide_interval
+        else:
+            ifar_reach = 2.0 * float(
+                numpy.maximum(
+                    self.lookback_time
+                    - numpy.arange(1, self.max_slide + 1) * timeslide_interval,
+                    0,
+                ).sum()
             )
+        logger.info(
+            "%s: %s time slides of %.3f s; triggers kept for %.0f s (%.3g days, "
+            "%d blocks): IFARs saturate at %.3g yr once the buffers are full",
+            ppdets(self.ifos, "-"),
+            "all" if self.max_slide is None else f"+/- {self.max_slide}",
+            timeslide_interval,
+            self.lookback_time,
+            self.lookback_time / 86400.0,
+            self.buffer_size,
+            conv.sec_to_year(ifar_reach),
+        )
 
         self.coincs = CoincExpireBuffer(self.buffer_size, self.ifos)
 
@@ -1179,6 +1206,7 @@ class LiveCoincTimeslideBackgroundEstimator:
             ifar_remove_threshold=args.ifar_remove_threshold,
             injection_veto_chunks=injection_veto_chunks,
             max_timeslide_offset=getattr(args, "max_timeslide_offset", None),
+            lookback_time=getattr(args, "background_lookback_time", None),
             **kwargs,
         )
 
@@ -1223,6 +1251,14 @@ class LiveCoincTimeslideBackgroundEstimator:
             "background time (the offline search's bounded slides). "
             "pycbc_live sets it from the follow-up window when the "
             "hierarchical filter's follow-up is on. Default: every shift.",
+        )
+        group.add_argument(
+            "--background-lookback-time",
+            type=float,
+            help="How long in seconds to keep single-detector triggers for the "
+            "background. Default: the livetime whose background time is "
+            "--background-ifar-limit, sqrt(limit x interval) with every shift, "
+            "about limit / (2 x max slides) with bounded shifts.",
         )
 
     @staticmethod

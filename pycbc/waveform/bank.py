@@ -25,77 +25,89 @@
 """
 This module provides classes that describe banks of waveforms
 """
-import types
+
+import hashlib
 import logging
 import os.path
-import h5py
-from copy import copy
-import numpy as np
-from igwn_ligolw import lsctables, utils as ligolw_utils
-import pycbc.waveform
-import pycbc.pnutils
-import pycbc.waveform.compress
-from pycbc.conversions import mchirp_from_mass1_mass2
-from pycbc import DYN_RANGE_FAC
-from pycbc.types import FrequencySeries, zeros
-import pycbc.io
-from pycbc.io.ligolw import LIGOLWContentHandler
-import hashlib
+import types
 import warnings
+from copy import copy
+
+import h5py
+import numpy as np
+from igwn_ligolw import lsctables
+from igwn_ligolw import utils as ligolw_utils
+
+import pycbc.io
+import pycbc.pnutils
+import pycbc.waveform
+import pycbc.waveform.compress
+from pycbc import DYN_RANGE_FAC
+from pycbc.io.ligolw import LIGOLWContentHandler
+from pycbc.libutils import import_optional
+from pycbc.types import FrequencySeries, zeros
+
+logger = logging.getLogger(__name__)
+
+_mf = import_optional("matchedfilter")
+_mf_search = import_optional("matchedfilter.search")
 
 
 def sigma_cached(self, psd):
-    """ Cache sigma calculate for use in tandem with the FilterBank class
-    """
-    if not hasattr(self, '_sigmasq'):
+    """Cache sigma calculate for use in tandem with the FilterBank class"""
+    if not hasattr(self, "_sigmasq"):
         from pycbc.opt import LimitedSizeDict
+
         self._sigmasq = LimitedSizeDict(size_limit=2**5)
 
     key = id(psd)
-    if not hasattr(psd, '_sigma_cached_key'):
+    if not hasattr(psd, "_sigma_cached_key"):
         psd._sigma_cached_key = {}
 
     if key not in self._sigmasq or id(self) not in psd._sigma_cached_key:
         psd._sigma_cached_key[id(self)] = True
         # If possible, we precalculate the sigmasq vector for all possible waveforms
         if pycbc.waveform.waveform_norm_exists(self.approximant):
-            if not hasattr(psd, 'sigmasq_vec'):
+            if not hasattr(psd, "sigmasq_vec"):
                 psd.sigmasq_vec = {}
 
             if self.approximant not in psd.sigmasq_vec:
-                psd.sigmasq_vec[self.approximant] = \
+                psd.sigmasq_vec[self.approximant] = (
                     pycbc.waveform.get_waveform_filter_norm(
-                        self.approximant,
-                        psd,
-                        len(psd),
-                        psd.delta_f,
-                        self.min_f_lower
+                        self.approximant, psd, len(psd), psd.delta_f, self.min_f_lower
                     )
+                )
 
-            if not hasattr(self, 'sigma_scale'):
+            if not hasattr(self, "sigma_scale"):
                 # Get an amplitude normalization (mass dependant constant norm)
                 amp_norm = pycbc.waveform.get_template_amplitude_norm(
-                                     self.params, approximant=self.approximant)
+                    self.params, approximant=self.approximant
+                )
                 amp_norm = 1 if amp_norm is None else amp_norm
                 self.sigma_scale = (DYN_RANGE_FAC * amp_norm) ** 2.0
 
             curr_sigmasq = psd.sigmasq_vec[self.approximant]
 
             kmin = int(self.f_lower / psd.delta_f)
-            self._sigmasq[key] = self.sigma_scale * \
-                (curr_sigmasq[self.end_idx-1] - curr_sigmasq[kmin])
+            self._sigmasq[key] = self.sigma_scale * (
+                curr_sigmasq[self.end_idx - 1] - curr_sigmasq[kmin]
+            )
 
         else:
-            if not hasattr(self, 'sigma_view'):
+            if not hasattr(self, "sigma_view"):
                 from pycbc.filter.matchedfilter import get_cutoff_indices
-                N = (len(self) -1) * 2
+
+                tlen = (len(self) - 1) * 2
                 kmin, kmax = get_cutoff_indices(
-                        self.min_f_lower or self.f_lower, self.end_frequency,
-                        self.delta_f, N)
+                    self.min_f_lower or self.f_lower,
+                    self.end_frequency,
+                    self.delta_f,
+                    tlen,
+                )
                 self.sslice = slice(kmin, kmax)
                 self.sigma_view = self[self.sslice].squared_norm() * 4.0 * self.delta_f
 
-            if not hasattr(psd, 'invsqrt'):
+            if not hasattr(psd, "invsqrt"):
                 psd.invsqrt = 1.0 / psd
 
             self._sigmasq[key] = self.sigma_view.inner(psd.invsqrt[self.sslice])
@@ -104,7 +116,8 @@ def sigma_cached(self, psd):
 
 # helper function for parsing approximant strings
 def boolargs_from_apprxstr(approximant_strs):
-    """Parses a list of strings specifying an approximant and where that
+    """
+    Parses a list of strings specifying an approximant and where that
     approximant should be used into a list that can be understood by
     FieldArray.parse_boolargs.
 
@@ -122,14 +135,16 @@ def boolargs_from_apprxstr(approximant_strs):
     boolargs : list
         A list of tuples giving the approximant and where to apply them. This
         can be passed directly to `FieldArray.parse_boolargs`.
+
     """
     if not isinstance(approximant_strs, list):
         approximant_strs = [approximant_strs]
-    return [tuple(arg.split(':')) for arg in approximant_strs]
+    return [tuple(arg.split(":")) for arg in approximant_strs]
 
 
 def add_approximant_arg(parser, default=None, help=None):
-    """Adds an approximant argument to the given parser.
+    """
+    Adds an approximant argument to the given parser.
 
     Parameters
     ----------
@@ -140,35 +155,44 @@ def add_approximant_arg(parser, default=None, help=None):
     help : {None, str}
         Provide a custom help message. If None, will use a descriptive message
         on how to specify the approximant.
+
     """
     if help is None:
-        help=str("The approximant(s) to use. Multiple approximants to use "
-             "in different regions may be provided. If multiple "
-             "approximants are provided, every one but the last must be "
-             "be followed by a conditional statement defining where that "
-             "approximant should be used. Conditionals can be any boolean "
-             "test understood by numpy. For example, 'Apprx:(mtotal > 4) & "
-             "(mchirp <= 5)' would use approximant 'Apprx' where total mass "
-             "is > 4 and chirp mass is <= 5. "
-             "Conditionals are applied in order, with each successive one "
-             "only applied to regions not covered by previous arguments. "
-             "For example, `'TaylorF2:mtotal < 4' 'IMRPhenomD:mchirp < 3'` "
-             "would result in IMRPhenomD being used where chirp mass is < 3 "
-             "and total mass is >= 4. The last approximant given may use "
-             "'else' as the conditional or include no conditional. In either "
-             "case, this will cause the last approximant to be used in any "
-             "remaning regions after all the previous conditionals have been "
-             "applied. For the full list of possible parameters to apply "
-             "conditionals to, see WaveformArray.default_fields(). Math "
-             "operations may also be used on parameters; syntax is python, "
-             "with any operation recognized by numpy.")
-    parser.add_argument("--approximant", nargs='+', type=str, default=default,
-                        metavar='APPRX[:COND]',
-                        help=help)
+        help = (
+            "The approximant(s) to use. Multiple approximants to use "
+            "in different regions may be provided. If multiple "
+            "approximants are provided, every one but the last must be "
+            "be followed by a conditional statement defining where that "
+            "approximant should be used. Conditionals can be any boolean "
+            "test understood by numpy. For example, 'Apprx:(mtotal > 4) & "
+            "(mchirp <= 5)' would use approximant 'Apprx' where total mass "
+            "is > 4 and chirp mass is <= 5. "
+            "Conditionals are applied in order, with each successive one "
+            "only applied to regions not covered by previous arguments. "
+            "For example, `'TaylorF2:mtotal < 4' 'IMRPhenomD:mchirp < 3'` "
+            "would result in IMRPhenomD being used where chirp mass is < 3 "
+            "and total mass is >= 4. The last approximant given may use "
+            "'else' as the conditional or include no conditional. In either "
+            "case, this will cause the last approximant to be used in any "
+            "remaning regions after all the previous conditionals have been "
+            "applied. For the full list of possible parameters to apply "
+            "conditionals to, see WaveformArray.default_fields(). Math "
+            "operations may also be used on parameters; syntax is python, "
+            "with any operation recognized by numpy."
+        )
+    parser.add_argument(
+        "--approximant",
+        nargs="+",
+        type=str,
+        default=default,
+        metavar="APPRX[:COND]",
+        help=help,
+    )
 
 
 def parse_approximant_arg(approximant_arg, warray):
-    """Given an approximant arg (see add_approximant_arg) and a field
+    """
+    Given an approximant arg (see add_approximant_arg) and a field
     array, figures out what approximant to use for each template in the array.
 
     Parameters
@@ -185,8 +209,10 @@ def parse_approximant_arg(approximant_arg, warray):
     array
         A numpy array listing the approximants to use for each element in
         the warray.
+
     """
     return warray.parse_boolargs(boolargs_from_apprxstr(approximant_arg))[0]
+
 
 def tuple_to_hash(tuple_to_be_hashed):
     """
@@ -202,14 +228,15 @@ def tuple_to_hash(tuple_to_be_hashed):
     -------
     int
         an integer representation of the hashed array
+
     """
-    h = hashlib.blake2b(np.array(tuple_to_be_hashed).tobytes('C'),
-                        digest_size=8)
+    h = hashlib.blake2b(np.array(tuple_to_be_hashed).tobytes("C"), digest_size=8)
     return np.frombuffer(h.digest(), dtype=int)[0]
 
 
-class TemplateBank(object):
-    r"""Class to provide some basic helper functions and information
+class TemplateBank:
+    r"""
+    Class to provide some basic helper functions and information
     about elements of a template bank.
 
     Parameters
@@ -269,36 +296,47 @@ class TemplateBank(object):
         The root file object.
     extra_args : {None, dict}
         Any extra keyword arguments that were provided on initialization.
+
     """
-    def __init__(self, filename=None, approximant=None, parameters=None,
-                 group_key=None, file_handler=None, **kwds):
+
+    def __init__(
+        self,
+        filename=None,
+        approximant=None,
+        parameters=None,
+        group_key=None,
+        file_handler=None,
+        **kwds,
+    ):
         if filename is None and file_handler is None:
             raise ValueError("Must provide either filename or file_handler")
 
         self.has_compressed_waveforms = False
-        ext = os.path.basename(filename) if filename is not None else ''
+        ext = os.path.basename(filename) if filename is not None else ""
 
         # --- XML Handling ---
-        if ext.endswith(('.xml', '.xml.gz', '.xmlgz')):
+        if ext.endswith((".xml", ".xml.gz", ".xmlgz")):
             self.filehandler = None
             self.file = None
             self.indoc = ligolw_utils.load_filename(
-                filename, False, contenthandler=LIGOLWContentHandler)
+                filename, False, contenthandler=LIGOLWContentHandler
+            )
             self.table = lsctables.SnglInspiralTable.get_table(self.indoc)
-            self.table = pycbc.io.WaveformArray.from_ligolw_table(self.table,
-                columns=parameters)
+            self.table = pycbc.io.WaveformArray.from_ligolw_table(
+                self.table, columns=parameters
+            )
 
             # inclination stored in xml alpha3 column
             names = list(self.table.dtype.names)
-            names = tuple([n if n != 'alpha3' else 'inclination' for n in names])
+            names = tuple([n if n != "alpha3" else "inclination" for n in names])
 
             # low frequency cutoff in xml alpha6 column
-            names = tuple([n if n!= 'alpha6' else 'f_lower' for n in names])
+            names = tuple([n if n != "alpha6" else "f_lower" for n in names])
             self.table.dtype.names = names
 
         # --- HDF5 Handling ---
         # file_handler is already an h5py object, so no extension to check
-        elif file_handler is not None or ext.endswith(('hdf', '.h5', '.hdf5')):
+        elif file_handler is not None or ext.endswith(("hdf", ".h5", ".hdf5")):
             self.indoc = None
 
             # 1. Resolve Root File Object
@@ -309,34 +347,38 @@ class TemplateBank(object):
                 else:
                     self.file = file_handler
             else:
-                self.file = pycbc.io.HFile(filename, 'r')
+                self.file = pycbc.io.HFile(filename, "r")
 
             # 2. Resolve Scoped Read Handler (Group vs File)
             if group_key:
                 # If file_handler was a group, look relative to it.
                 # If file_handler was a file, look from root.
                 if file_handler is not None and isinstance(file_handler, h5py.Group):
-                     self.filehandler = file_handler[group_key]
+                    self.filehandler = file_handler[group_key]
                 else:
-                     self.filehandler = self.file[group_key]
+                    self.filehandler = self.file[group_key]
             else:
                 # No new key provided; use what we were given (File or Group)
-                self.filehandler = file_handler if file_handler is not None else self.file
+                self.filehandler = (
+                    file_handler if file_handler is not None else self.file
+                )
 
             # 3. Load Parameters from the Scoped Handler
             root = self.filehandler
 
             try:
-                fileparams = list(root.attrs['parameters'])
+                fileparams = list(root.attrs["parameters"])
             except KeyError:
                 # Auto-detection: Ignore subgroups (like 'fir_data'), only read Datasets
                 fileparams = []
-                for k in root.keys():
+                for k in root:
                     if isinstance(root.get(k), h5py.Dataset):
                         fileparams.append(k)
-                logging.info("WARNING: no parameters attribute found. "
-                    "Assuming that %s " %(', '.join(fileparams)) +
-                    "are the parameters.")
+                logger.info(
+                    "WARNING: no parameters attribute found. "
+                    "Assuming that %s are the parameters.",
+                    (", ".join(fileparams)),
+                )
 
             tmp_params = []
             # At this point fileparams might be bytes. Fix if it is
@@ -352,24 +394,22 @@ class TemplateBank(object):
             # need to be loaded
             if parameters is None:
                 parameters = fileparams
-            common_fields = list(pycbc.io.WaveformArray(1,
-                names=parameters).fieldnames)
-            add_fields = list(set(parameters) &
-                (set(fileparams) - set(common_fields)))
+            common_fields = list(pycbc.io.WaveformArray(1, names=parameters).fieldnames)
+            add_fields = list(set(parameters) & (set(fileparams) - set(common_fields)))
             # load
             dtype = []
             data = {}
-            for key in common_fields+add_fields:
+            for key in common_fields + add_fields:
                 data[key] = root[key][:]
                 dtype.append((key, data[key].dtype))
 
-            if not fileparams and len(data) == 0:
-                 # It's possible fileparams is empty if the group is empty,
-                 # but we should catch it if we expected data.
-                 # If we are just initializing an empty bank writer, this might occur,
-                 # but usually we read existing data here.
-                 if len(root.keys()) > 0:
-                     raise ValueError(f"No valid parameters found in {filename}")
+            if not fileparams and len(data) == 0:  # noqa: SIM102
+                # It's possible fileparams is empty if the group is empty,
+                # but we should catch it if we expected data.
+                # If we are just initializing an empty bank writer, this might occur,
+                # but usually we read existing data here.
+                if len(root.keys()) > 0:
+                    raise ValueError(f"No valid parameters found in {filename}")
 
             if len(data) > 0:
                 num = root[fileparams[0]].size
@@ -381,60 +421,79 @@ class TemplateBank(object):
                 self.table = pycbc.io.WaveformArray(0, dtype=[])
 
             # add the compressed waveforms, if they exist IN THIS GROUP
-            self.has_compressed_waveforms = 'compressed_waveforms' in root
+            self.has_compressed_waveforms = "compressed_waveforms" in root
         else:
-            raise ValueError("Unsupported template bank file extension %s" %(
-                ext))
+            raise ValueError(f"Unsupported template bank file extension {ext}")
 
         # if approximant is specified, override whatever was in the file
         # (if anything was in the file)
         if approximant is not None:
             # get the approximant for each template
-            dtype = h5py.string_dtype(encoding='utf-8')
-            apprxs = np.array(self.parse_approximant(approximant),
-                              dtype=dtype)
-            if 'approximant' not in self.table.fieldnames:
-                self.table = self.table.add_fields(apprxs, 'approximant')
+            dtype = h5py.string_dtype(encoding="utf-8")
+            apprxs = np.array(self.parse_approximant(approximant), dtype=dtype)
+            if "approximant" not in self.table.fieldnames:
+                self.table = self.table.add_fields(apprxs, "approximant")
             else:
-                self.table['approximant'] = apprxs
+                self.table["approximant"] = apprxs
         self.extra_args = kwds
         self.ensure_hash()
 
     @property
     def parameters(self):
-        """tuple: The parameters loaded from the input file.
+        """
+        tuple: The parameters loaded from the input file.
         Same as `table.fieldnames`.
         """
         return self.table.fieldnames
 
     def ensure_hash(self):
-        """Ensure that there is a correctly populated template_hash.
+        """
+        Ensure that there is a correctly populated template_hash.
 
         Check for a correctly populated template_hash and create if it doesn't
         already exist.
         """
         fields = self.table.fieldnames
-        if 'template_hash' in fields:
+        if "template_hash" in fields:
             return
 
         # The fields to use in making a template hash
-        hash_fields = ['mass1', 'mass2', 'inclination',
-                       'spin1x', 'spin1y', 'spin1z',
-                       'spin2x', 'spin2y', 'spin2z',]
+        hash_fields = [
+            "mass1",
+            "mass2",
+            "inclination",
+            "spin1x",
+            "spin1y",
+            "spin1z",
+            "spin2x",
+            "spin2y",
+            "spin2z",
+        ]
 
         fields = [f for f in hash_fields if f in fields]
-        template_hash = np.array([tuple_to_hash(v) for v in zip(*[self.table[p]
-                                  for p in fields])])
+        template_hash = np.array(
+            [
+                tuple_to_hash(v)
+                for v in zip(*[self.table[p] for p in fields], strict=True)
+            ]
+        )
         if not np.unique(template_hash).size == template_hash.size:
-            raise RuntimeError("Some template hashes clash. This should not "
-                               "happen.")
-        self.table = self.table.add_fields(template_hash, 'template_hash')
+            raise RuntimeError("Some template hashes clash. This should not happen.")
+        self.table = self.table.add_fields(template_hash, "template_hash")
 
-    def write_to_hdf(self, filename, start_index=None, stop_index=None,
-                     force=False, skip_fields=None,
-                     write_compressed_waveforms=True,
-                     group_key=None, file_handler=None):
-        """Writes self to the given hdf file.
+    def write_to_hdf(
+        self,
+        filename,
+        start_index=None,
+        stop_index=None,
+        force=False,
+        skip_fields=None,
+        write_compressed_waveforms=True,
+        group_key=None,
+        file_handler=None,
+    ):
+        """
+        Writes self to the given hdf file.
 
         Parameters
         ----------
@@ -470,29 +529,27 @@ class TemplateBank(object):
         -------
         pycbc.io.HFile
             The file handler to the output hdf file (left open).
+
         """
         # 1. Resolve Output Destination
         if file_handler is not None:
-            f = file_handler # Can be Group or File
+            f = file_handler  # Can be Group or File
         else:
-            if not filename.endswith(('.hdf', '.h5', '.hdf5')):
+            if not filename.endswith((".hdf", ".h5", ".hdf5")):
                 raise ValueError("Unrecoginized file extension")
 
             if os.path.exists(filename) and not force:
                 if group_key is None:
-                    raise IOError("File %s already exists" % filename)
-                mode = 'a'
+                    raise OSError(f"File {filename} already exists")
+                mode = "a"
             else:
-                mode = 'w'
+                mode = "w"
             f = pycbc.io.HFile(filename, mode)
 
         # 2. Resolve Write Root (Group vs File)
-        if group_key:
-            # If f is a Group, require_group creates a subgroup.
-            # If f is a File, it creates a root group.
-            root = f.require_group(group_key)
-        else:
-            root = f
+        # If f is a Group, require_group creates a subgroup.
+        # If f is a File, it creates a root group.
+        root = f.require_group(group_key) if group_key else f
 
         # 3. Write Parameters
         parameters = self.parameters
@@ -502,7 +559,7 @@ class TemplateBank(object):
             parameters = [p for p in parameters if p not in skip_fields]
 
         # save the parameters
-        root.attrs['parameters'] = parameters
+        root.attrs["parameters"] = parameters
         write_tbl = self.table[start_index:stop_index]
         for p in parameters:
             # Check for existence (important when appending to existing groups)
@@ -514,39 +571,42 @@ class TemplateBank(object):
         if write_compressed_waveforms and self.has_compressed_waveforms:
             for tmplt_hash in write_tbl.template_hash:
                 # We read from self.filehandler (which is scoped to the source group)
-                compressed_waveform = pycbc.waveform.compress.CompressedWaveform.from_hdf(
-                                        self.filehandler, tmplt_hash,
-                                        load_now=True)
+                compressed_waveform = (
+                    pycbc.waveform.compress.CompressedWaveform.from_hdf(
+                        self.filehandler, tmplt_hash, load_now=True
+                    )
+                )
                 # We write to root (which is scoped to the destination group)
                 compressed_waveform.write_to_hdf(root, tmplt_hash)
         return f
 
     def end_frequency(self, index):
-        """ Return the end frequency of the waveform at the given index value
-        """
-        if hasattr(self.table[index], 'f_final'):
+        """Return the end frequency of the waveform at the given index value"""
+        if hasattr(self.table[index], "f_final"):
             return self.table[index].f_final
 
         return pycbc.waveform.get_waveform_end_frequency(
-                                self.table[index],
-                                approximant=self.approximant(index),
-                                **self.extra_args)
+            self.table[index], approximant=self.approximant(index), **self.extra_args
+        )
 
     def parse_approximant(self, approximant):
-        """Parses the given approximant argument, returning the approximant to
+        """
+        Parses the given approximant argument, returning the approximant to
         use for each template in self. This is done by calling
         `parse_approximant_arg` using self's table as the array; see that
-        function for more details."""
+        function for more details.
+        """
         return parse_approximant_arg(approximant, self.table)
 
     def approximant(self, index):
-        """ Return the name of the approximant ot use at the given index
-        """
-        if 'approximant' not in self.table.fieldnames:
-            raise ValueError("approximant not found in input file and no "
-                "approximant was specified on initialization")
+        """Return the name of the approximant ot use at the given index"""
+        if "approximant" not in self.table.fieldnames:
+            raise ValueError(
+                "approximant not found in input file and no "
+                "approximant was specified on initialization"
+            )
         apx = self.table["approximant"][index]
-        if hasattr(apx, 'decode'):
+        if hasattr(apx, "decode"):
             apx = apx.decode()
         return apx
 
@@ -555,16 +615,18 @@ class TemplateBank(object):
 
     def template_thinning(self, inj_filter_rejector):
         """Remove templates from bank that are far from all injections."""
-        if not inj_filter_rejector.enabled or \
-                inj_filter_rejector.chirp_time_window is None:
+        if (
+            not inj_filter_rejector.enabled
+            or inj_filter_rejector.chirp_time_window is None
+        ):
             # Do nothing!
             return
 
         injection_parameters = inj_filter_rejector.injection_params.table
         fref = inj_filter_rejector.f_lower
         threshold = inj_filter_rejector.chirp_time_window
-        m1= self.table['mass1']
-        m2= self.table['mass2']
+        m1 = self.table["mass1"]
+        m2 = self.table["mass2"]
         tau0_temp, _ = pycbc.pnutils.mass1_mass2_to_tau0_tau3(m1, m2, fref)
         indices = []
 
@@ -572,9 +634,9 @@ class TemplateBank(object):
         tau0_temp = tau0_temp[sort]
 
         for inj in injection_parameters:
-            tau0_inj, _ = \
-                pycbc.pnutils.mass1_mass2_to_tau0_tau3(inj.mass1, inj.mass2,
-                                                       fref)
+            tau0_inj, _ = pycbc.pnutils.mass1_mass2_to_tau0_tau3(
+                inj.mass1, inj.mass2, fref
+            )
 
             lid = np.searchsorted(tau0_temp, tau0_inj - threshold)
             rid = np.searchsorted(tau0_temp, tau0_inj + threshold)
@@ -582,41 +644,50 @@ class TemplateBank(object):
             indices.append(inj_indices)
 
         indices_combined = np.concatenate(indices)
-        indices_unique= np.unique(indices_combined)
+        indices_unique = np.unique(indices_combined)
         self.table = self.table[indices_unique]
 
     def ensure_standard_filter_columns(self, low_frequency_cutoff=None):
-        """ Initialize FilterBank common fields
+        """
+        Initialize FilterBank common fields
 
         Parameters
         ----------
         low_frequency_cutoff: {float, None}, Optional
             A low frequency cutoff which overrides any given within the
             template bank file.
-        """
 
+        """
         # Make sure we have a template duration field
-        if not hasattr(self.table, 'template_duration'):
-            self.table = self.table.add_fields(np.zeros(len(self.table),
-                                     dtype=np.float32), 'template_duration')
+        if not hasattr(self.table, "template_duration"):
+            self.table = self.table.add_fields(
+                np.zeros(len(self.table), dtype=np.float32), "template_duration"
+            )
 
         # Make sure we have a f_lower field
         if low_frequency_cutoff is not None:
-            if not hasattr(self.table, 'f_lower'):
+            if not hasattr(self.table, "f_lower"):
                 vec = np.zeros(len(self.table), dtype=np.float32)
-                self.table = self.table.add_fields(vec, 'f_lower')
-            self.table['f_lower'][:] = low_frequency_cutoff
+                self.table = self.table.add_fields(vec, "f_lower")
+            self.table["f_lower"][:] = low_frequency_cutoff
 
-        self.min_f_lower = min(self.table['f_lower'])
-        if self.f_lower is None and self.min_f_lower == 0.:
-            raise ValueError('Invalid low-frequency cutoff settings')
+        self.min_f_lower = min(self.table["f_lower"])
+        if self.f_lower is None and self.min_f_lower == 0.0:
+            raise ValueError("Invalid low-frequency cutoff settings")
 
 
 class LiveFilterBank(TemplateBank):
-    def __init__(self, filename, sample_rate, minimum_buffer,
-                       approximant=None, increment=8, parameters=None,
-                       low_frequency_cutoff=None,
-                       **kwds):
+    def __init__(
+        self,
+        filename,
+        sample_rate,
+        minimum_buffer,
+        approximant=None,
+        increment=8,
+        parameters=None,
+        low_frequency_cutoff=None,
+        **kwds,
+    ):
 
         self.increment = increment
         self.filename = filename
@@ -624,17 +695,19 @@ class LiveFilterBank(TemplateBank):
         self.minimum_buffer = minimum_buffer
         self.f_lower = low_frequency_cutoff
 
-        super(LiveFilterBank, self).__init__(filename, approximant=approximant,
-                parameters=parameters, **kwds)
+        super().__init__(
+            filename, approximant=approximant, parameters=parameters, **kwds
+        )
         self.ensure_standard_filter_columns(low_frequency_cutoff=low_frequency_cutoff)
         self.param_lookup = {}
         for i, p in enumerate(self.table):
-            key =  (p.mass1, p.mass2, p.spin1z, p.spin2z)
-            assert(key not in self.param_lookup) # Uh, oh, template confusion!
+            key = (p.mass1, p.mass2, p.spin1z, p.spin2z)
+            assert key not in self.param_lookup  # Uh, oh, template confusion!
             self.param_lookup[key] = i
 
     def round_up(self, num):
-        """Determine the length to use for this waveform by rounding.
+        """
+        Determine the length to use for this waveform by rounding.
 
         Parameters
         ----------
@@ -647,10 +720,10 @@ class LiveFilterBank(TemplateBank):
             The rounded size to use for the waveform buffer in samples.
             This is calculated using an internal `increment` attribute, which
             determines the discreteness of the rounding.
+
         """
         inc = self.increment
-        size = np.ceil(num / self.sample_rate / inc) * self.sample_rate * inc
-        return size
+        return np.ceil(num / self.sample_rate / inc) * self.sample_rate * inc
 
     def getslice(self, sindex):
         instance = copy(self)
@@ -658,7 +731,8 @@ class LiveFilterBank(TemplateBank):
         return instance
 
     def id_from_param(self, param_tuple):
-        """Get the index of this template based on its param tuple
+        """
+        Get the index of this template based on its param tuple
 
         Parameters
         ----------
@@ -666,9 +740,10 @@ class LiveFilterBank(TemplateBank):
             Tuple of the parameters which uniquely identify this template
 
         Returns
-        --------
+        -------
         index : int
             The ordered index that this template has in the template bank.
+
         """
         return self.param_lookup[param_tuple]
 
@@ -679,7 +754,8 @@ class LiveFilterBank(TemplateBank):
         return self.get_template(index)
 
     def freq_resolution_for_template(self, index):
-        """Compute the correct resolution for a frequency series that contains
+        """
+        Compute the correct resolution for a frequency series that contains
         a given template in the bank.
         """
         from pycbc.waveform.waveform import props
@@ -687,21 +763,20 @@ class LiveFilterBank(TemplateBank):
         time_duration = self.minimum_buffer
         time_duration += 0.5
         params = props(self.table[index])
-        params.pop('approximant')
+        params.pop("approximant")
         approximant = self.approximant(index)
         waveform_duration = pycbc.waveform.get_waveform_filter_length_in_time(
             approximant, **params
         )
         if waveform_duration is None:
-            raise RuntimeError(
-                'Template waveform {approximant} not recognized!'
-            )
+            raise RuntimeError("Template waveform {approximant} not recognized!")
         time_duration += waveform_duration
         td_samples = self.round_up(time_duration * self.sample_rate)
         return self.sample_rate / float(td_samples)
 
     def get_template(self, index, delta_f=None):
-        """Calculate and return the frequency-domain waveform for the template
+        """
+        Calculate and return the frequency-domain waveform for the template
         with the given index. The frequency resolution can optionally be given.
 
         Parameters
@@ -716,6 +791,7 @@ class LiveFilterBank(TemplateBank):
         -------
         htilde: FrequencySeries
             Template waveform in the frequency domain.
+
         """
         approximant = self.approximant(index)
         f_end = self.end_frequency(index)
@@ -725,37 +801,43 @@ class LiveFilterBank(TemplateBank):
             delta_f = self.freq_resolution_for_template(index)
 
         flen = round(self.sample_rate / (2 * delta_f) + 1)
-        assert flen & 1, f'flen should be odd, but got {flen}'
+        assert flen & 1, f"flen should be odd, but got {flen}"
 
         if f_end is None or f_end >= (flen * delta_f):
             f_end = (flen - 1) * delta_f
 
-        logging.info(
+        logger.info(
             "Generating %s, duration %s s, index %i, starting from %s Hz",
             approximant,
             1.0 / delta_f,
             index,
-            flow
+            flow,
         )
 
         # Get the waveform filter
         distance = 1.0 / DYN_RANGE_FAC
         htilde = pycbc.waveform.get_waveform_filter(
-            zeros(flen, dtype=np.complex64), self.table[index],
-            approximant=approximant, f_lower=flow, f_final=f_end,
-            delta_f=delta_f, delta_t=1.0 / self.sample_rate, distance=distance,
-            **self.extra_args)
+            zeros(flen, dtype=np.complex64),
+            self.table[index],
+            approximant=approximant,
+            f_lower=flow,
+            f_final=f_end,
+            delta_f=delta_f,
+            delta_t=1.0 / self.sample_rate,
+            distance=distance,
+            **self.extra_args,
+        )
 
         # If available, record the total duration (which may
         # include ringdown) and the duration up to merger since they will be
         # erased by the type conversion below.
         ttotal = template_duration = -1
         time_offset = None
-        if hasattr(htilde, 'length_in_time'):
+        if hasattr(htilde, "length_in_time"):
             ttotal = htilde.length_in_time
-        if hasattr(htilde, 'chirp_length'):
+        if hasattr(htilde, "chirp_length"):
             template_duration = htilde.chirp_length
-        if hasattr(htilde, 'time_offset'):
+        if hasattr(htilde, "time_offset"):
             time_offset = htilde.time_offset
 
         self.table[index].template_duration = template_duration
@@ -776,113 +858,127 @@ class LiveFilterBank(TemplateBank):
         # Add sigmasq as a method of this instance
         htilde.sigmasq = types.MethodType(sigma_cached, htilde)
 
-        htilde.id = self.id_from_param((htilde.params.mass1,
-                                        htilde.params.mass2,
-                                        htilde.params.spin1z,
-                                        htilde.params.spin2z))
+        htilde.id = self.id_from_param(
+            (
+                htilde.params.mass1,
+                htilde.params.mass2,
+                htilde.params.spin1z,
+                htilde.params.spin2z,
+            )
+        )
         return htilde
 
 
 class FilterBank(TemplateBank):
-    def __init__(self, filename, filter_length, delta_f, dtype,
-                 out=None, max_template_length=None,
-                 approximant=None, parameters=None,
-                 enable_compressed_waveforms=True,
-                 low_frequency_cutoff=None,
-                 waveform_decompression_method=None,
-                 **kwds):
+    def __init__(
+        self,
+        filename,
+        filter_length,
+        delta_f,
+        dtype,
+        out=None,
+        max_template_length=None,
+        approximant=None,
+        parameters=None,
+        enable_compressed_waveforms=True,
+        low_frequency_cutoff=None,
+        waveform_decompression_method=None,
+        **kwds,
+    ):
         self.out = out
         self.dtype = dtype
         self.f_lower = low_frequency_cutoff
         self.filename = filename
         self.delta_f = delta_f
-        self.N = (filter_length - 1 ) * 2
+        self.N = (filter_length - 1) * 2
         self.delta_t = 1.0 / (self.N * self.delta_f)
         self.filter_length = filter_length
         self.max_template_length = max_template_length
         self.enable_compressed_waveforms = enable_compressed_waveforms
         self.waveform_decompression_method = waveform_decompression_method
 
-        super(FilterBank, self).__init__(filename, approximant=approximant,
-            parameters=parameters, **kwds)
+        super().__init__(
+            filename, approximant=approximant, parameters=parameters, **kwds
+        )
         self.ensure_standard_filter_columns(low_frequency_cutoff=low_frequency_cutoff)
 
-
-    def get_decompressed_waveform(self, tempout, index, f_lower=None,
-                                  approximant=None, df=None):
-        """Returns a frequency domain decompressed waveform for the template
+    def get_decompressed_waveform(
+        self, tempout, index, f_lower=None, approximant=None, df=None
+    ):
+        """
+        Returns a frequency domain decompressed waveform for the template
         in the bank corresponding to the index taken in as an argument. The
         decompressed waveform is obtained by interpolating in frequency space,
         the amplitude and phase points for the compressed template that are
-        read in from the bank."""
-
-        from pycbc.waveform.waveform import props
+        read in from the bank.
+        """
         from pycbc.waveform import get_waveform_filter_length_in_time
+        from pycbc.waveform.waveform import props
 
         # Get the template hash corresponding to the template index taken in as argument
         tmplt_hash = self.table.template_hash[index]
 
         # Read the compressed waveform from the bank file
         compressed_waveform = pycbc.waveform.compress.CompressedWaveform.from_hdf(
-                                self.filehandler, tmplt_hash,
-                                load_now=True)
+            self.filehandler, tmplt_hash, load_now=True
+        )
 
         # Get the interpolation method to be used to decompress the waveform
-        if self.waveform_decompression_method is not None :
+        if self.waveform_decompression_method is not None:
             decompression_method = self.waveform_decompression_method
-        else :
+        else:
             decompression_method = compressed_waveform.interpolation
-        logging.info("Decompressing waveform using %s", decompression_method)
+        logger.info("Decompressing waveform using %s", decompression_method)
 
-        if df is not None :
-            delta_f = df
-        else :
-            delta_f = self.delta_f
+        delta_f = df if df is not None else self.delta_f
 
         # Create memory space for writing the decompressed waveform
-        decomp_scratch = FrequencySeries(tempout[0:self.filter_length], delta_f=delta_f, copy=False)
+        decomp_scratch = FrequencySeries(
+            tempout[0 : self.filter_length], delta_f=delta_f, copy=False
+        )
 
         # Get the decompressed waveform
-        hdecomp = compressed_waveform.decompress(out=decomp_scratch, f_lower=f_lower, interpolation=decompression_method)
+        hdecomp = compressed_waveform.decompress(
+            out=decomp_scratch, f_lower=f_lower, interpolation=decompression_method
+        )
         p = props(self.table[index])
-        p.pop('approximant')
+        p.pop("approximant")
         try:
             tmpltdur = self.table[index].template_duration
         except AttributeError:
             tmpltdur = None
-        if tmpltdur is None or tmpltdur==0.0 :
+        if tmpltdur is None or tmpltdur == 0.0:
             tmpltdur = get_waveform_filter_length_in_time(approximant, **p)
         hdecomp.chirp_length = tmpltdur
         hdecomp.length_in_time = hdecomp.chirp_length
         return hdecomp
 
-    def generate_with_delta_f_and_max_freq(self, t_num, max_freq, delta_f,
-                                           low_frequency_cutoff=None,
-                                           cached_mem=None):
+    def generate_with_delta_f_and_max_freq(
+        self, t_num, max_freq, delta_f, low_frequency_cutoff=None, cached_mem=None
+    ):
         """Generate the template with index t_num using custom length."""
         approximant = self.approximant(t_num)
         # Don't want to use INTERP waveforms in here
-        if approximant.endswith('_INTERP'):
-            approximant = approximant.replace('_INTERP', '')
+        if approximant.endswith("_INTERP"):
+            approximant = approximant.replace("_INTERP", "")
         # Using SPAtmplt here is bad as the stored cbrt and logv get
         # recalculated as we change delta_f values. Fall back to TaylorF2
         # in lalsimulation.
-        if approximant == 'SPAtmplt':
-            approximant = 'TaylorF2'
+        if approximant == "SPAtmplt":
+            approximant = "TaylorF2"
         if cached_mem is None:
             wav_len = int(max_freq / delta_f) + 1
             cached_mem = zeros(wav_len, dtype=np.complex64)
 
-
         full_calculate_waveform = True
-        if (self.has_compressed_waveforms and self.enable_compressed_waveforms):
+        if self.has_compressed_waveforms and self.enable_compressed_waveforms:
             try:
                 htilde = self.get_decompressed_waveform(
-                    tempout,
-                    index,
+                    cached_mem,
+                    t_num,
                     f_lower=low_frequency_cutoff,
                     approximant=approximant,
-                    df=None
+                    df=delta_f,
                 )
                 full_calculate_waveform = False
             except KeyError:
@@ -892,14 +988,19 @@ class FilterBank(TemplateBank):
                     "self.get_decompressed_waveform has raised a KeyError. "
                     "This may be as the compressed waveform has not been "
                     "generated for this approximant, but it could indicate "
-                    "a more serious issue. Approximant: %s" % approximant
+                    f"a more serious issue. Approximant: {approximant}"
                 )
 
         if full_calculate_waveform:
             htilde = pycbc.waveform.get_waveform_filter(
-                cached_mem, self.table[t_num], approximant=approximant,
-                f_lower=low_frequency_cutoff, f_final=max_freq, delta_f=delta_f,
-                distance=1./DYN_RANGE_FAC, delta_t=1./(2.*max_freq)
+                cached_mem,
+                self.table[t_num],
+                approximant=approximant,
+                f_lower=low_frequency_cutoff,
+                f_final=max_freq,
+                delta_f=delta_f,
+                distance=1.0 / DYN_RANGE_FAC,
+                delta_t=1.0 / (2.0 * max_freq),
             )
 
         return htilde
@@ -914,31 +1015,26 @@ class FilterBank(TemplateBank):
         approximant = self.approximant(index)
         f_end = self.end_frequency(index)
         if f_end is None or f_end >= (self.filter_length * self.delta_f):
-            f_end = (self.filter_length-1) * self.delta_f
+            f_end = (self.filter_length - 1) * self.delta_f
 
         # Find the start frequency, if variable
-        f_low = find_variable_start_frequency(approximant,
-                                              self.table[index],
-                                              self.f_lower,
-                                              self.max_template_length)
-        logging.info('%s: generating %s from %s Hz' % (index, approximant, f_low))
+        f_low = find_variable_start_frequency(
+            approximant, self.table[index], self.f_lower, self.max_template_length
+        )
+        logger.info("%s: generating %s from %s Hz", index, approximant, f_low)
 
         # Clear the storage memory
-        poke  = tempout.data # pylint:disable=unused-variable
+        poke = tempout.data  # pylint:disable=unused-variable
         tempout.clear()
 
         # Get the waveform filter
         distance = 1.0 / DYN_RANGE_FAC
         full_calculate_waveform = True
 
-        if (self.has_compressed_waveforms and self.enable_compressed_waveforms):
+        if self.has_compressed_waveforms and self.enable_compressed_waveforms:
             try:
                 htilde = self.get_decompressed_waveform(
-                    tempout,
-                    index,
-                    f_lower=f_low,
-                    approximant=approximant,
-                    df=None
+                    tempout, index, f_lower=f_low, approximant=approximant, df=None
                 )
                 full_calculate_waveform = False
             except KeyError:
@@ -948,14 +1044,19 @@ class FilterBank(TemplateBank):
                     "self.get_decompressed_waveform has raised a KeyError. "
                     "This may be as the compressed waveform has not been "
                     "generated for this approximant, but it could indicate "
-                    "a more serious issue. Approximant: %s" % approximant
+                    f"a more serious issue. Approximant: {approximant}"
                 )
 
         if full_calculate_waveform:
             htilde = pycbc.waveform.get_waveform_filter(
-                tempout[0:self.filter_length], self.table[index],
-                approximant=approximant, f_lower=f_low, f_final=f_end,
-                delta_f=self.delta_f, delta_t=self.delta_t, distance=distance,
+                tempout[0 : self.filter_length],
+                self.table[index],
+                approximant=approximant,
+                f_lower=f_low,
+                f_final=f_end,
+                delta_f=self.delta_f,
+                delta_t=self.delta_t,
+                distance=distance,
                 **self.extra_args,
             )
 
@@ -963,9 +1064,9 @@ class FilterBank(TemplateBank):
         # include ringdown) and the duration up to merger since they will be
         # erased by the type conversion below.
         ttotal = template_duration = None
-        if hasattr(htilde, 'length_in_time'):
+        if hasattr(htilde, "length_in_time"):
             ttotal = htilde.length_in_time
-        if hasattr(htilde, 'chirp_length'):
+        if hasattr(htilde, "chirp_length"):
             template_duration = htilde.chirp_length
 
         self.table[index].template_duration = template_duration
@@ -986,43 +1087,54 @@ class FilterBank(TemplateBank):
         return htilde
 
 
-def find_variable_start_frequency(approximant, parameters, f_start, max_length,
-                                  delta_f = 1):
-    """ Find a frequency value above the starting frequency that results in a
+def find_variable_start_frequency(
+    approximant, parameters, f_start, max_length, delta_f=1
+):
+    """
+    Find a frequency value above the starting frequency that results in a
     waveform shorter than max_length.
     """
-    if (f_start is None):
+    if f_start is None:
         f = parameters.f_lower
-    elif (max_length is not None):
+    elif max_length is not None:
         l = max_length + 1
         f = f_start - delta_f
         while l > max_length:
             f += delta_f
-            l = pycbc.waveform.get_waveform_filter_length_in_time(approximant,
-                                                          parameters, f_lower=f)
-    else :
+            l = pycbc.waveform.get_waveform_filter_length_in_time(
+                approximant, parameters, f_lower=f
+            )
+    else:
         f = f_start
     return f
 
 
 class FilterBankSkyMax(TemplateBank):
-    def __init__(self, filename, filter_length, delta_f,
-                 dtype, out_plus=None, out_cross=None,
-                 max_template_length=None, parameters=None,
-                 low_frequency_cutoff=None, **kwds):
+    def __init__(
+        self,
+        filename,
+        filter_length,
+        delta_f,
+        dtype,
+        out_plus=None,
+        out_cross=None,
+        max_template_length=None,
+        parameters=None,
+        low_frequency_cutoff=None,
+        **kwds,
+    ):
         self.out_plus = out_plus
         self.out_cross = out_cross
         self.dtype = dtype
         self.f_lower = low_frequency_cutoff
         self.filename = filename
         self.delta_f = delta_f
-        self.N = (filter_length - 1 ) * 2
+        self.N = (filter_length - 1) * 2
         self.delta_t = 1.0 / (self.N * self.delta_f)
         self.filter_length = filter_length
         self.max_template_length = max_template_length
 
-        super(FilterBankSkyMax, self).__init__(filename, parameters=parameters,
-              **kwds)
+        super().__init__(filename, parameters=parameters, **kwds)
 
         self.ensure_standard_filter_columns(low_frequency_cutoff=low_frequency_cutoff)
 
@@ -1042,18 +1154,17 @@ class FilterBankSkyMax(TemplateBank):
         # Get the end of the waveform if applicable (only for SPAtmplt atm)
         f_end = self.end_frequency(index)
         if f_end is None or f_end >= (self.filter_length * self.delta_f):
-            f_end = (self.filter_length-1) * self.delta_f
+            f_end = (self.filter_length - 1) * self.delta_f
 
         # Find the start frequency, if variable
-        f_low = find_variable_start_frequency(approximant,
-                                              self.table[index],
-                                              self.f_lower,
-                                              self.max_template_length)
-        logging.info('%s: generating %s from %s Hz', index, approximant, f_low)
+        f_low = find_variable_start_frequency(
+            approximant, self.table[index], self.f_lower, self.max_template_length
+        )
+        logger.info("%s: generating %s from %s Hz", index, approximant, f_low)
 
         # What does this do???
-        poke1 = tempoutplus.data # pylint:disable=unused-variable
-        poke2 = tempoutcross.data # pylint:disable=unused-variable
+        poke1 = tempoutplus.data  # pylint:disable=unused-variable
+        poke2 = tempoutcross.data  # pylint:disable=unused-variable
 
         # Clear the storage memory
         tempoutplus.clear()
@@ -1062,13 +1173,19 @@ class FilterBankSkyMax(TemplateBank):
         # Get the waveform filter
         distance = 1.0 / DYN_RANGE_FAC
         hplus, hcross = pycbc.waveform.get_two_pol_waveform_filter(
-            tempoutplus[0:self.filter_length],
-            tempoutcross[0:self.filter_length], self.table[index],
-            approximant=approximant, f_lower=f_low,
-            f_final=f_end, delta_f=self.delta_f, delta_t=self.delta_t,
-            distance=distance, **self.extra_args)
+            tempoutplus[0 : self.filter_length],
+            tempoutcross[0 : self.filter_length],
+            self.table[index],
+            approximant=approximant,
+            f_lower=f_low,
+            f_final=f_end,
+            delta_f=self.delta_f,
+            delta_t=self.delta_t,
+            distance=distance,
+            **self.extra_args,
+        )
 
-        if hasattr(hplus, 'chirp_length') and hplus.chirp_length is not None:
+        if hasattr(hplus, "chirp_length") and hplus.chirp_length is not None:
             self.table[index].template_duration = hplus.chirp_length
 
         hplus = hplus.astype(self.dtype)
@@ -1094,15 +1211,14 @@ class FilterBankSkyMax(TemplateBank):
 
         return hplus, hcross
 
+
 class RatioFilterBank(FilterBank):
-    """Class for managing a hierarchical template bank for Ratio-Filter Dechirping.
+    """
+    Class for managing a hierarchical template bank for Ratio-Filter Dechirping.
 
     This bank relies on an HDF5 file structure where a 'fine' template bank
-    is stored at the root, and a 'coarse' reference bank is stored within
-    a 'fir_data/coarse_bank_params' group.
-
-    It manages the retrieval of "Ratio Filters" (FIR taps) that map a
-    coarse reference to many fine templates.
+    is stored at the root, and one or more hierarchical FIR levels are stored
+    under 'fir_data/level_1', ..., 'fir_data/level_{num_levels}'.
 
     Parameters
     ----------
@@ -1118,225 +1234,454 @@ class RatioFilterBank(FilterBank):
         Approximant used for the waveforms.
     **kwds :
         Additional arguments passed to FilterBank/TemplateBank.
+
     """
 
-    def __init__(self, filename, filter_length, delta_f, dtype,
-                 approximant=None, **kwds):
-
-        # 1. Initialize self as the "Fine" bank (Root of HDF5)
-        # This gives us access to self.table (the target parameters)
-        super(RatioFilterBank, self).__init__(
-            filename, filter_length, delta_f, dtype,
-            approximant=approximant, **kwds
+    def __init__(
+        self, filename, filter_length, delta_f, dtype, approximant=None, **kwds
+    ):
+        super().__init__(
+            filename, filter_length, delta_f, dtype, approximant=approximant, **kwds
         )
 
-        # Verify file structure
-        if 'fir_data' not in self.filehandler:
-            raise ValueError(f"File {filename} does not contain 'fir_data' group required for RatioFilterBank.")
+        if "fir_data" not in self.filehandler:
+            raise ValueError(
+                f"File {filename} does not contain 'fir_data' group required for RatioFilterBank."
+            )
 
-        self.fir_group = self.filehandler['fir_data']
+        self.fir_group = self.filehandler["fir_data"]
+        self.num_levels = int(self.fir_group.attrs.get("num_levels", 1))
+        self.sample_rate = self.fir_group.attrs.get("sample_rate", None)
+        self._opened_pid = os.getpid()
+        self.level_groups = {
+            lvl: self.fir_group[f"level_{lvl}"] for lvl in range(1, self.num_levels + 1)
+        }
+        self.level_keys = {
+            lvl: [k for k in grp if k.isdigit()]
+            for lvl, grp in self.level_groups.items()
+        }
+        self.level_indices = {
+            lvl: np.sort(np.array([int(k) for k in keys], dtype=int))
+            for lvl, keys in self.level_keys.items()
+        }
 
-        # 2. Initialize the internal Coarse Bank
-        # We use the reuse strategy: passing our own filehandler to avoid
-        # re-opening the file, and using group_key to point to the params.
-        self.coarse_bank = FilterBank(
-            filename, filter_length, delta_f, dtype,
-            approximant=approximant, # We assume coarse/fine use same approximant
-            group_key='fir_data/coarse_bank_params',
-            file_handler=self.filehandler,
-            **kwds
-        )
+        # Cumulative sample shifts and sigma rescalings from higher FIR levels
+        # (level_num_levels .. level_2)
+        self.parent_shift_map = {}
+        parent_sigma_rescale = {}
+        for lvl in range(self.num_levels, 1, -1):
+            self.parent_shift_map = {
+                int(c): self.parent_shift_map.get(int(k), 0) + int(s)
+                for k in self.level_keys[lvl]
+                for c, s in zip(
+                    self.level_groups[lvl][k]["fine_bank_index"][:],
+                    self.level_groups[lvl][k]["sample_shift"][:],
+                    strict=False,
+                )
+            }
+            parent_sigma_rescale = {
+                int(c): parent_sigma_rescale.get(int(k), 1.0) * float(sig[1] / sig[0])
+                for k in self.level_keys[lvl]
+                for c, sig in zip(
+                    self.level_groups[lvl][k]["fine_bank_index"][:],
+                    self.level_groups[lvl][k]["sigmas"][:],
+                    strict=False,
+                )
+            }
 
-        # Load metadata attributes
-        self.n_taps = self.fir_group.attrs.get('n_taps', None)
-        self.sample_rate = self.fir_group.attrs.get('sample_rate', None)
-
-        # Cache valid coarse keys (directories like "0", "1") for iteration
-        # These keys correspond to indices in the coarse_bank
-        self.coarse_keys = [k for k in self.fir_group.keys() if k.isdigit()]
-
-        # Convert to sorted integers for deterministic iteration order
-        self.coarse_indices = np.array([int(k) for k in self.coarse_keys], dtype=int)
-        self.coarse_indices.sort()
-
-        # Setup a mapping from the fine template index to the coarse index
-        self.fine_coarse_map = np.zeros((len(self.table), 2), dtype=int) - 1
-        for coarse_id in self.coarse_keys:
-            fine_indices = self.fir_group[coarse_id]['fine_bank_index'][:]
+        # Precompute fine-to-top sigma rescaling factors from level-1 FIR groups
+        self.sigma_sigma_rescale = np.ones(len(self.table))
+        for coarse_id in self.level_keys[1]:
+            c_group = self.level_groups[1][coarse_id]
+            fine_indices = c_group["fine_bank_index"][:]
             if len(fine_indices) > 0:
-                mapback = np.column_stack([np.ones(len(fine_indices)) * int(coarse_id),
-                                     np.arange(len(fine_indices))])
-                self.fine_coarse_map[fine_indices] = mapback
+                sigmas = c_group["sigmas"][:]
+                p_sigma = parent_sigma_rescale.get(int(coarse_id), 1.0)
+                self.sigma_sigma_rescale[fine_indices] = p_sigma * (
+                    sigmas[:, 1] / sigmas[:, 0]
+                )
+        self._groups = {}
+        self._parent_specs = {}
+        self._fine_templates = {}
+
+    def close_filehandler(self):
+        """Close the underlying HDF5 file handle so forked worker processes can
+        reopen their own independent file handles on demand.
+        """
+        if getattr(self, "filehandler", None) is not None:
+            self.filehandler.close()
+            self.filehandler = None
+            self.fir_group = None
+            self.level_groups = {}
+            self._opened_pid = None
+
+    def _ensure_open(self):
+        pid = os.getpid()
+        fh = getattr(self, "filehandler", None)
+        if (
+            fh is None
+            or not getattr(fh.id, "valid", False)
+            or getattr(self, "_opened_pid", None) != pid
+        ):
+            self.filehandler = h5py.File(self.filename, "r")
+            self.fir_group = self.filehandler["fir_data"]
+            self.level_groups = {
+                lvl: self.fir_group[f"level_{lvl}"]
+                for lvl in range(1, self.num_levels + 1)
+            }
+            self._opened_pid = pid
+
+    def group_template_count(self, coarse_index, level=1):
+        """Return the number of child templates in `coarse_index` at `level`
+        without reading the 2D FIR taps dataset.
+        """
+        self._ensure_open()
+        return int(
+            self.level_groups[level][str(int(coarse_index))]["fine_bank_index"].shape[0]
+        )
+
+    @property
+    def coarse_keys(self):
+        """Keys in the level-1 FIR group."""
+        return self.level_keys[1]
+
+    @property
+    def coarse_indices(self):
+        """Active template indices in the level-1 FIR group."""
+        return self.level_indices[1]
+
+    @coarse_indices.setter
+    def coarse_indices(self, value):
+        self.level_indices[1] = np.asarray(value, dtype=int)
+
+    @property
+    def top_keys(self):
+        """Keys in the highest FIR group."""
+        return self.level_keys[self.num_levels]
+
+    @property
+    def top_indices(self):
+        """Active template indices in the highest FIR group."""
+        return self.level_indices[self.num_levels]
+
+    @top_indices.setter
+    def top_indices(self, value):
+        self.level_indices[self.num_levels] = np.asarray(value, dtype=int)
 
     def template_thinning(self, inj_filter_rejector):
         """Remove templates from bank that are far from all injections."""
-        if not inj_filter_rejector.enabled or \
-                inj_filter_rejector.chirp_time_window is None:
-            # Do nothing!
+        if (
+            not inj_filter_rejector.enabled
+            or inj_filter_rejector.chirp_time_window is None
+        ):
             return
+        self._ensure_open()
 
-        import pycbc.pnutils
-        injection_parameters = inj_filter_rejector.injection_params.table
+        inj_table = inj_filter_rejector.injection_params.table
         fref = inj_filter_rejector.f_lower
         threshold = inj_filter_rejector.chirp_time_window
-        m1 = self.coarse_bank.table['mass1']
-        m2 = self.coarse_bank.table['mass2']
-        tau0_temp, _ = pycbc.pnutils.mass1_mass2_to_tau0_tau3(m1, m2, fref)
-        tau0_temp = tau0_temp[self.coarse_indices]
-        indices = []
-
+        tau0_temp, _ = pycbc.pnutils.mass1_mass2_to_tau0_tau3(
+            self.table["mass1"], self.table["mass2"], fref
+        )
         sort = tau0_temp.argsort()
-        tau0_temp = tau0_temp[sort]
+        tau0_sorted = tau0_temp[sort]
+        tau0_inj, _ = pycbc.pnutils.mass1_mass2_to_tau0_tau3(
+            inj_table.mass1, inj_table.mass2, fref
+        )
+        lids = np.searchsorted(tau0_sorted, np.atleast_1d(tau0_inj) - threshold)
+        rids = np.searchsorted(tau0_sorted, np.atleast_1d(tau0_inj) + threshold)
 
-        for inj in injection_parameters:
-            tau0_inj, _ = \
-                pycbc.pnutils.mass1_mass2_to_tau0_tau3(inj.mass1, inj.mass2,
-                                                       fref)
-            lid = np.searchsorted(tau0_temp, tau0_inj - threshold)
-            rid = np.searchsorted(tau0_temp, tau0_inj + threshold)
-            inj_indices = self.coarse_indices[sort[lid:rid]]
-            indices.append(inj_indices)
-
-        if len(indices) > 0:
-            indices_combined = np.concatenate(indices)
-            indices_unique= np.unique(indices_combined)
-            self.coarse_indices = indices_unique
-        else:
-            self.coarse_indices = []
+        # Propagate active child templates bottom-up through each FIR hierarchy level
+        active = {
+            int(x) for lid, rid in zip(lids, rids, strict=False) for x in sort[lid:rid]
+        }
+        for lvl in range(1, self.num_levels + 1):
+            self.level_indices[lvl] = np.array(
+                [
+                    int(p)
+                    for p in self.level_indices[lvl]
+                    if any(
+                        int(c) in active
+                        for c in self.level_groups[lvl][str(int(p))]["fine_bank_index"][
+                            :
+                        ]
+                    )
+                ],
+                dtype=int,
+            )
+            active = {int(x) for x in self.level_indices[lvl]}
 
     def get_coarse_template(self, coarse_index):
-        """Wrapper to get the frequency-domain waveform from the internal coarse bank.
+        """
+        Get the frequency-domain reference waveform from the highest FIR level.
 
         Parameters
         ----------
         coarse_index : int
-            The index of the template in the *coarse* bank.
+            The index of the reference waveform in `level_{num_levels}`.
 
         Returns
         -------
         htilde : FrequencySeries
-            The reference waveform.
+            The decompressed reference waveform.
         """
-        return self.coarse_bank[coarse_index]
+        self._ensure_open()
+        compressed_waveform = pycbc.waveform.compress.CompressedWaveform.from_hdf(
+            self.level_groups[self.num_levels], str(int(coarse_index)), load_now=True
+        )
+        if self.out is None:
+            tempout = zeros(self.filter_length, dtype=self.dtype)
+        else:
+            tempout = self.out
+            tempout.clear()
 
-    def setup_mchirp_norm(self):
-        """Build the mchirp-ratio SNR/sigma rescaling used by snr_rescale
-        and sigma_rescale when method='mchirp'. Idempotent but not cheap;
-        called lazily by those methods rather than from __init__.
+        decomp_scratch = FrequencySeries(
+            tempout[0 : self.filter_length], delta_f=self.delta_f, copy=False
+        )
+        f_low = max(
+            float(self.f_lower or self.min_f_lower or 0.0),
+            float(compressed_waveform.sample_points[0]),
+        )
+        htilde = compressed_waveform.decompress(
+            out=decomp_scratch,
+            f_lower=f_low,
+            interpolation=self.waveform_decompression_method
+            or compressed_waveform.interpolation,
+        ).astype(self.dtype)
+        f_end = (self.filter_length - 1) * self.delta_f
+        htilde.f_lower = f_low
+        htilde.min_f_lower = self.min_f_lower
+        htilde.end_idx = int(f_end / htilde.delta_f)
+        htilde.approximant = None
+        htilde.end_frequency = f_end
+        htilde.sigmasq = types.MethodType(sigma_cached, htilde)
+        return htilde
+
+    def sigma_rescale(self, indices):
         """
-        mc_bank = mchirp_from_mass1_mass2(self.table['mass1'],
-                                          self.table['mass2'])
-        mc_coarse = mchirp_from_mass1_mass2(self.coarse_bank.table['mass1'],
-                                            self.coarse_bank.table['mass2'])
-
-        self.mchirp_norm_rescale = np.ones(len(self.table))
-        for coarse_id in self.coarse_indices:
-            coarse_id = str(coarse_id)
-            c_group = self.fir_group[coarse_id]
-            fine_indices = c_group['fine_bank_index'][:]
-            if len(fine_indices) > 0:
-                rescale = (mc_bank[fine_indices] / mc_coarse[int(coarse_id)]) ** (5.0/6.0)
-                self.mchirp_norm_rescale[fine_indices] = rescale
-
-    def setup_sigma_norm(self):
-        """Build the precalculated-sigma SNR/sigma rescaling used by
-        snr_rescale and sigma_rescale when method='precalculated_sigma',
-        from the sigma values recorded per fine template at bank-build time.
-        Idempotent but not cheap; called lazily rather than from __init__.
-        """
-        self.sigma_snr_rescale = np.ones(len(self.table))
-        self.sigma_sigma_rescale = np.ones(len(self.table))
-        for coarse_id in self.coarse_indices:
-            coarse_id = str(coarse_id)
-            c_group = self.fir_group[coarse_id]
-            fine_indices = c_group['fine_bank_index'][:]
-            sigmas = c_group['sigmas'][:]
-            if len(fine_indices) > 0:
-                ref_sigma = sigmas[:,0]
-                rec_sigma = sigmas[:,1]
-                target_sigma = sigmas[:,2]
-
-                self.sigma_snr_rescale[fine_indices] = rec_sigma / ref_sigma
-
-                # Make sure the stored sigmasq matches the target template
-                # value. The reconstrcuted should already be close, but
-                # this accounts for potential minor variance between the
-                # reconstructed and the original in amplitude
-                self.sigma_sigma_rescale[fine_indices] = target_sigma / ref_sigma
-
-    def snr_rescale(self, indices, method='mchirp'):
-        """ Get the SNR normalization factor for templates in the bank
+        Get the sigma normalization factor for templates in the bank
         relative to their associated coarse template.
         """
-        if method == 'mchirp':
-            if not hasattr(self, 'mchirp_norm_rescale'):
-                self.setup_mchirp_norm()
-            return self.mchirp_norm_rescale[indices]
+        return self.sigma_sigma_rescale[indices]
 
-        elif method == 'precalculated_sigma':
-            if not hasattr(self, 'sigma_snr_rescale'):
-                self.setup_sigma_norm()
-            return self.sigma_snr_rescale[indices]
-        else:
-            raise ValueError('undefined fine template normalization method %s' % method)
-
-    def sigma_rescale(self, indices, method='mchirp'):
-        """ Get the sigma normalization factor for templates in the bank
-        relative to their associated coarse template.
+    def get_firs(self, coarse_index, level=1, return_shifts=False):
         """
-        if method == 'mchirp':
-            if not hasattr(self, 'mchirp_norm_rescale'):
-                self.setup_mchirp_norm()
-            return self.mchirp_norm_rescale[indices]
-
-        elif method == 'precalculated_sigma':
-            if not hasattr(self, 'sigma_snr_rescale'):
-                self.setup_sigma_norm()
-            return self.sigma_sigma_rescale[indices]
-        else:
-            raise ValueError('undefined fine template normalization method %s' % method)
-
-    def get_firs(self, coarse_index):
-        """Retrieve the FIR tap information for the batch of fine templates
-        associated with a specific coarse reference.
+        Retrieve the FIR tap information for the batch of child templates
+        associated with a specific parent reference at the given FIR level.
 
         Parameters
         ----------
         coarse_index : int
-            The index of the coarse template.
+            The index of the parent template at `level`.
+        level : int, optional
+            The 1-indexed FIR hierarchy level (default: 1).
+        return_shifts : bool, optional
+            If True, also return the 1D array of sample shifts for each filter.
 
         Returns
         -------
         taps : np.ndarray
-            2D array of FIR taps (shape: [N_fine_in_group, N_taps]).
+            2D array of FIR taps (shape: [N_children_in_group, N_taps]).
         actual_tap_counts : np.ndarray
-             1D array containing the valid number of taps for each filter
-             (since 'taps' might be zero-padded).
+            1D array containing the valid number of taps for each filter
+            (since 'taps' might be zero-padded).
         fine_indices : np.ndarray
-             1D array of indices pointing to `self.table` (the fine bank)
-             that these filters correspond to.
+            1D array of child indices pointing to the fine bank (when level=1)
+            or to `level - 1` parent indices (when level > 1).
+        shifts : np.ndarray, optional
+            1D array of integer sample shifts (returned if return_shifts=True).
         """
-        group_key = str(coarse_index)
-        if group_key not in self.fir_group:
-            raise ValueError(f"Coarse index {coarse_index} not found in FIR data.")
+        self._ensure_open()
+        if level not in self.level_groups:
+            msg = f"FIR level {level} not found in bank (num_levels={self.num_levels})."
+            raise ValueError(msg)
+        lvl_group = self.level_groups[level]
+        group_key = str(int(coarse_index))
+        if group_key not in lvl_group:
+            msg = f"Index {coarse_index} not found in level_{level} FIR data."
+            raise ValueError(msg)
 
-        c_group = self.fir_group[group_key]
-
-        taps = c_group['taps'][:]
-        actual_tap_counts = c_group['actual_tap_count'][:]
-        fine_indices = c_group['fine_bank_index'][:]
+        c_group = lvl_group[group_key]
+        taps = c_group["taps"][:]
+        actual_tap_counts = c_group["actual_tap_count"][:]
+        fine_indices = c_group["fine_bank_index"][:]
 
         # Sorted by tap count so the engine's batches group similarly-sized
         # filters together (see _execute_blocked_kernel's tap_groups).
-        sort_idx = np.argsort(actual_tap_counts)
+        sort_idx = np.argsort(actual_tap_counts, kind="stable")
+        if return_shifts:
+            shifts = c_group["sample_shift"][:].astype(np.int64)
+            if level == 1:
+                shifts += self.parent_shift_map.get(int(coarse_index), 0)
+            return (
+                taps[sort_idx],
+                actual_tap_counts[sort_idx],
+                fine_indices[sort_idx],
+                shifts[sort_idx],
+            )
         return taps[sort_idx], actual_tap_counts[sort_idx], fine_indices[sort_idx]
 
-    @property
-    def coarse_size(self):
-        """The number of templates in the coarse reference bank."""
-        return len(self.coarse_bank)
+    def build_children(self, top_index):
+        """
+        Construct the ``Inner`` and ``Leaf`` hierarchy nodes below ``top_index``.
 
-__all__ = ('sigma_cached', 'boolargs_from_apprxstr', 'add_approximant_arg',
-           'parse_approximant_arg', 'tuple_to_hash', 'TemplateBank',
-           'LiveFilterBank', 'FilterBank', 'find_variable_start_frequency',
-           'FilterBankSkyMax', 'RatioFilterBank')
+        Parameters
+        ----------
+        top_index : int
+            The index of the top-level reference waveform in ``level_{num_levels}``.
+
+        Returns
+        -------
+        children : list
+            List of ``Inner`` or ``Leaf`` child nodes below ``top_index``.
+        groups : dict
+            Mapping from each active level-1 ``coarse_index`` to
+            ``(fine_indices, shifts, ancestors)``.
+        """
+        coarse_keep = (
+            {int(x) for x in self.coarse_indices}
+            if len(self.coarse_indices) < len(self.coarse_keys)
+            else None
+        )
+        self._groups = {}
+        self._parent_specs = {}
+        self._fine_templates = {}
+
+        def _build(level, parent_index, ancestors=()):
+            if level == 1:
+                coarse_index = int(parent_index)
+                if coarse_keep is not None and coarse_index not in coarse_keep:
+                    return []
+                taps, counts, fine_indices, shifts = self.get_firs(
+                    coarse_index, level=1, return_shifts=True
+                )
+                if len(fine_indices) == 0:
+                    return []
+                self._groups[coarse_index] = (fine_indices, shifts, ancestors)
+                return [
+                    _mf_search.Leaf(taps, counts, lags=shifts, node_id=coarse_index)
+                ]
+
+            taps_u, counts_u, child_indices = self.get_firs(parent_index, level=level)
+            nodes = []
+            for row, child_index in enumerate(child_indices):
+                child_index = int(child_index)
+                tap_count = int(counts_u[row])
+                row_taps = np.asarray(taps_u[row], dtype=np.float32)
+                children = _build(
+                    level - 1,
+                    child_index,
+                    (*ancestors, (row_taps, tap_count)),
+                )
+                if children:
+                    nodes.append(
+                        _mf_search.Inner(
+                            row_taps,
+                            count=tap_count,
+                            children=children,
+                            node_id=child_index,
+                        )
+                    )
+            return nodes
+
+        return _build(self.num_levels, int(top_index)), self._groups
+
+    def _parent_spectrum(self, top_template, coarse_index, block_length, step):
+        """
+        Return the frequency-domain spectrum of a leaf group's parent node
+        decimated onto a ``block_length``-sample FFT grid.
+
+        Parameters
+        ----------
+        top_template : FrequencySeries
+            The top-level reference waveform.
+        coarse_index : int
+            The level-1 leaf group index.
+        block_length : int
+            The time-domain FFT block length in samples.
+        step : int
+            Frequency-bin decimation factor from ``top_template`` to the leaf
+            FFT block grid.
+
+        Returns
+        -------
+        spectrum : np.ndarray
+            One-sided complex frequency spectrum of the leaf's parent node.
+        """
+        key = (coarse_index, block_length)
+        if key not in self._parent_specs:
+            freq_length = block_length // 2 + 1
+            spec = top_template[::step][:freq_length].numpy().copy()
+            _, _, ancestors = self._groups[coarse_index]
+            for ancestor_taps, tap_count in ancestors:
+                n_fft = max(block_length, 1 << tap_count.bit_length())
+                ancestor_filt, _ = _mf.template_spectra(
+                    ancestor_taps[:tap_count], [tap_count], n_fft
+                )
+                spec = spec * np.conj(
+                    ancestor_filt[0, :: n_fft // block_length][:freq_length]
+                )
+            self._parent_specs[key] = spec
+        return self._parent_specs[key]
+
+    def reconstruct_fine_template(
+        self, top_template, coarse_index, filter_index, leaf_bank
+    ):
+        """
+        Reconstruct and cache the frequency-domain template for a leaf filter
+        on its FFT block grid.
+
+        Parameters
+        ----------
+        top_template : FrequencySeries
+            The top-level reference waveform.
+        coarse_index : int
+            The level-1 leaf group index.
+        filter_index : int
+            The index of the filter within ``leaf_bank``.
+        leaf_bank : matchedfilter.TimeDomainFilterBank
+            The leaf filter bank containing the FIR filter spectra and block
+            lengths.
+
+        Returns
+        -------
+        tmplt : FrequencySeries
+            The reconstructed fine-bank template on the leaf FFT block grid.
+        """
+        filter_index = int(filter_index)
+        key = (coarse_index, filter_index)
+        if key not in self._fine_templates:
+            block_length = leaf_bank.get_block_length(filter_index)
+            freq_length = block_length // 2 + 1
+            sample_rate = float(leaf_bank.data_sample_rate)
+            delta_f = sample_rate / block_length
+            step = round(delta_f / top_template.delta_f)
+            filt_f = leaf_bank.get_filter_f(filter_index)
+            parent_spec = self._parent_spectrum(
+                top_template, coarse_index, block_length, step
+            )
+            fine_indices, _, _ = self._groups[coarse_index]
+            tmplt = FrequencySeries(
+                np.conj(filt_f[:freq_length]) * parent_spec / sample_rate,
+                delta_f=delta_f,
+                dtype=self.dtype,
+            )
+            tmplt.params = self.table[int(fine_indices[filter_index])]
+            tmplt.f_lower = top_template.f_lower
+            self._fine_templates[key] = tmplt
+        return self._fine_templates[key]
+
+
+__all__ = (
+    "FilterBank",
+    "FilterBankSkyMax",
+    "LiveFilterBank",
+    "RatioFilterBank",
+    "TemplateBank",
+    "add_approximant_arg",
+    "boolargs_from_apprxstr",
+    "find_variable_start_frequency",
+    "parse_approximant_arg",
+    "sigma_cached",
+    "tuple_to_hash",
+)

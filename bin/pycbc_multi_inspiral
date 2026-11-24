@@ -25,12 +25,15 @@ take a look at:
 https://github.com/gwastro/pycbc/blob/master/examples/multi_inspiral/run.sh
 """
 
+import argparse
 import logging
 import time
-import argparse
+
 import numpy as np
 
 from pycbc import (
+    DYN_RANGE_FAC,
+    add_common_pycbc_options,
     fft,
     init_logging,
     inject,
@@ -40,18 +43,19 @@ from pycbc import (
     strain,
     vetoes,
     waveform,
-    DYN_RANGE_FAC,
-    add_common_pycbc_options,
 )
-from pycbc.events import ranking, coherent as coh, EventManagerCoherent
+from pycbc.events import EventManagerCoherent, ranking
+from pycbc.events import coherent as coh
 from pycbc.filter import MatchedFilterControl
-from pycbc.types import zeros, float32, complex64, angle_as_radians
-from pycbc.vetoes import sgchisq
 from pycbc.tmpltbank.sky_grid import SkyGrid
+from pycbc.types import angle_as_radians, complex64, float32, zeros
+from pycbc.vetoes import sgchisq
+
+logger = logging.getLogger(__name__)
 
 
 def slide_limiter(n_ifos, slide_shift, segment_length):
-    '''
+    """
     This function computes the number of shortslides used by the coherent
     matched filter statistic to obtain as many background triggers as
     possible.
@@ -72,17 +76,18 @@ def slide_limiter(n_ifos, slide_shift, segment_length):
     -------
     num_slides: int
         The number of independent timeslides
-    '''
+
+    """
     low, upp = 1, segment_length
     if n_ifos == 1:
         return 1
-    stride_dur = segment_length/2
-    num_slides = 1 + int(stride_dur /
-                         (slide_shift*(n_ifos-1)))
-    assert (num_slides >= low) and (num_slides <= upp), \
-           "the combination (slideshift, segment_dur)"\
-           f" = ({slide_shift:.2f},{stride_dur*2:.2f})"\
-           f" goes over the allowed upper bound {upp}"
+    stride_dur = segment_length / 2
+    num_slides = 1 + int(stride_dur / (slide_shift * (n_ifos - 1)))
+    assert (num_slides >= low) and (num_slides <= upp), (
+        "the combination (slideshift, segment_dur)"
+        f" = ({slide_shift:.2f},{stride_dur * 2:.2f})"
+        f" goes over the allowed upper bound {upp}"
+    )
 
     return num_slides
 
@@ -93,10 +98,7 @@ time_init = time.time()
 parser = argparse.ArgumentParser(description=__doc__)
 add_common_pycbc_options(parser)
 parser.add_argument(
-    "--output",
-    type=str,
-    required=True,
-    help="Path to the output file."
+    "--output", type=str, required=True, help="Path to the output file."
 )
 parser.add_argument(
     "--instruments",
@@ -106,10 +108,7 @@ parser.add_argument(
     help="List of instruments to analyze.",
 )
 parser.add_argument(
-    "--bank-file",
-    type=str,
-    required=True,
-    help="Path to the template bank file."
+    "--bank-file", type=str, required=True, help="Path to the template bank file."
 )
 parser.add_argument(
     "--low-frequency-cutoff",
@@ -149,52 +148,72 @@ parser.add_argument(
 parser.add_argument(
     "--bank-veto-bank-file",
     type=str,
-    help="Path to the "
-    "bank file used to compute the the bank chi-square veto.",
+    help="Path to the bank file used to compute the the bank chi-square veto.",
 )
 parser.add_argument("--chisq-bins", default=0)
-# Commenting out unused options: remove if they remain unused
-# parser.add_argument("--chisq-threshold", type=float, default=0)
-# parser.add_argument("--chisq-delta", type=float, default=0)
-parser.add_argument("--autochi-number-points", type=int, default=0,
-                    help="The number of points to use, in both directions if"
-                         "doing a two-sided auto-chisq, to calculate the"
-                         "auto-chisq statistic.")
-parser.add_argument("--autochi-stride", type=int, default=0,
-                    help="The gap, in sample points, between the points at"
-                         "which to calculate auto-chisq.")
-parser.add_argument("--autochi-two-phase", action="store_true",
-                    default=False,
-                    help="If given auto-chisq will be calculated by testing "
-                         "against both phases of the SNR time-series. "
-                         "If not given, only the phase matching the trigger "
-                         "will be used.")
-parser.add_argument("--autochi-onesided", action='store',
-                    choices=['left', 'right'],
-                    help="Decide whether to calculate auto-chisq using"
-                         "points on both sides of the trigger or only on one"
-                         "side. If not given points on both sides will be"
-                         "used. If given, with either 'left' or 'right',"
-                         "only points on that side (right = forward in time,"
-                         "left = back in time) will be used.")
-parser.add_argument("--autochi-reverse-template", action="store_true",
-                    default=False,
-                    help="If given, time-reverse the template before"
-                         "calculating the auto-chisq statistic. This will"
-                         "come at additional computational cost as the SNR"
-                         "time-series will need recomputing for the time-"
-                         "reversed template.")
-parser.add_argument("--autochi-max-valued", action="store_true",
-                    default=False,
-                    help="If given, store only the maximum value of the auto-"
-                         "chisq over all points tested. A disadvantage of "
-                         "this is that the mean value will not be known "
-                         "analytically.")
-parser.add_argument("--autochi-max-valued-dof", action="store", metavar="INT",
-                    type=int,
-                    help="If using --autochi-max-valued this value denotes "
-                         "the pre-calculated mean value that will be stored "
-                         "as the auto-chisq degrees-of-freedom value.")
+parser.add_argument(
+    "--autochi-number-points",
+    type=int,
+    default=0,
+    help="The number of points to use, in both directions if"
+    "doing a two-sided auto-chisq, to calculate the"
+    "auto-chisq statistic.",
+)
+parser.add_argument(
+    "--autochi-stride",
+    type=int,
+    default=0,
+    help="The gap, in sample points, between the points at"
+    "which to calculate auto-chisq.",
+)
+parser.add_argument(
+    "--autochi-two-phase",
+    action="store_true",
+    default=False,
+    help="If given auto-chisq will be calculated by testing "
+    "against both phases of the SNR time-series. "
+    "If not given, only the phase matching the trigger "
+    "will be used.",
+)
+parser.add_argument(
+    "--autochi-onesided",
+    action="store",
+    choices=["left", "right"],
+    help="Decide whether to calculate auto-chisq using"
+    "points on both sides of the trigger or only on one"
+    "side. If not given points on both sides will be"
+    "used. If given, with either 'left' or 'right',"
+    "only points on that side (right = forward in time,"
+    "left = back in time) will be used.",
+)
+parser.add_argument(
+    "--autochi-reverse-template",
+    action="store_true",
+    default=False,
+    help="If given, time-reverse the template before"
+    "calculating the auto-chisq statistic. This will"
+    "come at additional computational cost as the SNR"
+    "time-series will need recomputing for the time-"
+    "reversed template.",
+)
+parser.add_argument(
+    "--autochi-max-valued",
+    action="store_true",
+    default=False,
+    help="If given, store only the maximum value of the auto-"
+    "chisq over all points tested. A disadvantage of "
+    "this is that the mean value will not be known "
+    "analytically.",
+)
+parser.add_argument(
+    "--autochi-max-valued-dof",
+    action="store",
+    metavar="INT",
+    type=int,
+    help="If using --autochi-max-valued this value denotes "
+    "the pre-calculated mean value that will be stored "
+    "as the auto-chisq degrees-of-freedom value.",
+)
 parser.add_argument(
     "--downsample-factor",
     type=int,
@@ -207,13 +226,12 @@ parser.add_argument(
 parser.add_argument(
     "--upsample-threshold",
     type=float,
-    help="The fraction of the SNR threshold to check the "
-    "sparse SNR sample.",
+    help="The fraction of the SNR threshold to check the sparse SNR sample.",
 )
 parser.add_argument(
     "--upsample-method",
     choices=["pruned_fft"],
-    default='pruned_fft',
+    default="pruned_fft",
     help="The method to find the SNR points between the sparse SNR sample.",
 )
 parser.add_argument(
@@ -228,13 +246,13 @@ parser.add_argument(
     "--ra",
     type=angle_as_radians,
     help="Right ascension of a single sky point to search. Use the rad or deg "
-    "suffix to specify units, otherwise radians are assumed."
+    "suffix to specify units, otherwise radians are assumed.",
 )
 parser.add_argument(
     "--dec",
     type=angle_as_radians,
     help="Declination of a single sky point to search. Use the rad or deg "
-    "suffix to specify units, otherwise radians are assumed."
+    "suffix to specify units, otherwise radians are assumed.",
 )
 parser.add_argument(
     "--sky-grid",
@@ -246,8 +264,7 @@ parser.add_argument(
     "--coinc-threshold",
     type=float,
     default=0.0,
-    help="Triggers with coincident/coherent SNR below this "
-    "value will be discarded.",
+    help="Triggers with coincident/coherent SNR below this value will be discarded.",
 )
 parser.add_argument(
     "--nifo-sngl-snr-threshold",
@@ -256,14 +273,14 @@ parser.add_argument(
     default=2,
     help="How many detectors must pass the --sngl-snr-threshold cut in order "
     "to generate a trigger; the cut is only applied when more than 1 detector "
-    "is used in the analysis (default 2)."
+    "is used in the analysis (default 2).",
 )
 parser.add_argument(
     "--sngl-snr-threshold",
     action="store",
     type=float,
     default=4.0,
-    metavar='THRESHOLD',
+    metavar="THRESHOLD",
     help="Single detector SNR threshold for trigger generation required in "
     "at least --nifo-sngl-snr-threshold detectors (default: 4).",
 )
@@ -285,7 +302,7 @@ parser.add_argument(
 )
 parser.add_argument(
     "--do-null-cut",
-    action='store_true',
+    action="store_true",
     help="Apply a cut based on null SNR: retained triggers have null SNR "
     "smaller than null-min and coherent SNR smaller than null-step, or null "
     "SNR smaller than (null-grad * coherent SNR + null_min) and coherent SNR "
@@ -333,10 +350,7 @@ parser.add_argument(
     default=1.0,
     help="Size of each time slide shift.",
 )
-parser.add_argument(
-    "--do-shortslides",
-    action="store_true"
-)
+parser.add_argument("--do-shortslides", action="store_true")
 # Add options groups
 strain.insert_strain_option_group_multi_ifo(parser)
 strain.StrainSegments.insert_segment_option_group_multi_ifo(parser)
@@ -353,27 +367,25 @@ nifo = len(args.instruments)
 num_slides = 1
 if args.do_shortslides:
     num_slides = slide_limiter(
-        nifo,
-        args.slide_shift,
-        args.segment_length[args.instruments[0]]
+        nifo, args.slide_shift, args.segment_length[args.instruments[0]]
     )
 # Arrange detectors alphabetically so they are always called in the same order
 args.instruments.sort()
 # Check that the number of IFOs requested to have single SNR above threshold
 # is compatible with the number of detectors in the analysis
 if nifo > 1 and nifo < args.nifo_sngl_snr_threshold:
-    parser.error("--nifo-sngl-snr-threshold "
-                 f"({args.nifo_sngl_snr_threshold}) cannot exceed the "
-                 "number of detectors in the analysis "
-                 f"({nifo}) because this would "
-                 "never yield any trigger.")
+    parser.error(
+        "--nifo-sngl-snr-threshold "
+        f"({args.nifo_sngl_snr_threshold}) cannot exceed the "
+        "number of detectors in the analysis "
+        f"({nifo}) because this would "
+        "never yield any trigger."
+    )
 # Use class verification methods to check whether input CLI options provided
 # by parser to pycbc.strain, pycbc.strain.StrainSegments, pycbc.psd,
 # pycbc.scheme, and pycbc.fft modules are sane.
 strain.verify_strain_options_multi_ifo(args, parser, args.instruments)
-strain.StrainSegments.verify_segment_options_multi_ifo(
-    args, parser, args.instruments
-)
+strain.StrainSegments.verify_segment_options_multi_ifo(args, parser, args.instruments)
 psd.verify_psd_options_multi_ifo(args, parser, args.instruments)
 scheme.verify_processing_options(args, parser)
 fft.verify_fft_options(args, parser)
@@ -424,20 +436,17 @@ with ctx:
             vname = "Time length"
             assert tlen == strain_segments_dict[ifo].time_len, vname + err_msg
             vname = "delta_f (=segment length inverse)"
-            assert delta_f == strain_segments_dict[ifo].delta_f, (
-                vname + err_msg
-            )
+            assert delta_f == strain_segments_dict[ifo].delta_f, vname + err_msg
     # segments is a dictionary of frequency domain objects, each one of which
     # is the Fourier transform of the segments in strain_segments_dict
-    logging.info("Making frequency-domain data segments")
+    logger.info("Making frequency-domain data segments")
     segments = {
-        ifo: strain_segments_dict[ifo].fourier_segments()
-        for ifo in args.instruments
+        ifo: strain_segments_dict[ifo].fourier_segments() for ifo in args.instruments
     }
     # Memory cleaning
     del strain_segments_dict
     # Associate PSDs to segments for all IFOs when using the multi-detector CLI
-    logging.info("Associating PSDs to them")
+    logger.info("Associating PSDs to them")
     psd.associate_psds_to_multi_ifo_segments(
         args,
         segments,
@@ -447,10 +456,10 @@ with ctx:
         flow,
         args.instruments,
         dyn_range_factor=DYN_RANGE_FAC,
-        precision='single',
+        precision="single",
     )
 
-    logging.info("Determining time slide shifts and time delays")
+    logger.info("Determining time slide shifts and time delays")
     # Create a dictionary of time slide shifts; IFO 0 is unshifted
     slide_ids = np.arange(num_slides)
     time_slides = {
@@ -465,10 +474,7 @@ with ctx:
         slide: {
             position_index: {
                 ifo: round(
-                    (
-                        time_delays_zerolag[ifo][position_index]
-                        + time_slides[ifo][slide]
-                    )
+                    (time_delays_zerolag[ifo][position_index] + time_slides[ifo][slide])
                     * sample_rate
                 )
                 for ifo in args.instruments
@@ -479,7 +485,7 @@ with ctx:
     }
     del time_delays_zerolag
 
-    logging.info("Setting up MatchedFilterControl at each IFO")
+    logger.info("Setting up MatchedFilterControl at each IFO")
     # Prototype container for the output of MatchedFilterControl and
     # waveform.FilterBank (see below).
     # Use tlen of the first IFO as it is the same across IFOs.
@@ -512,7 +518,7 @@ with ctx:
     }
 
     # Chi-squares
-    logging.info("Initializing signal-based vetoes: power, bank, and auto")
+    logger.info("Initializing signal-based vetoes: power, bank, and auto")
     # Directly use existing SingleDetPowerChisq, SingleDetBankVeto, and
     # SingleDetAutoChisq to calculate single detector chi-squares for
     # multiple IFOs
@@ -533,63 +539,63 @@ with ctx:
         twophase=args.autochi_two_phase,
         reverse_template=args.autochi_reverse_template,
         take_maximum_value=args.autochi_max_valued,
-        maximal_value_dof=args.autochi_max_valued_dof
+        maximal_value_dof=args.autochi_max_valued_dof,
     )
 
     # Overwhiten all frequency-domain segments by dividing by the PSD estimate
-    logging.info("Overwhitening frequency-domain data segments")
+    logger.info("Overwhitening frequency-domain data segments")
     for ifo in args.instruments:
         for seg in segments[ifo]:
             seg /= seg.psd
 
-    logging.info("Setting up event manager")
+    logger.info("Setting up event manager")
     # But first build dictionaries to initialize and feed the event manager
     ifo_out_types = {
-        'time_index': int,
-        'ifo': int,  # IFO is stored as an int internally!
-        'snr': complex64,
-        'chisq': float32,
-        'chisq_dof': int,
-        'bank_chisq': float32,
-        'bank_chisq_dof': int,
-        'auto_chisq': float32,
-        'auto_chisq_dof': int,
-        'slide_id': int,
+        "time_index": int,
+        "ifo": int,  # IFO is stored as an int internally!
+        "snr": complex64,
+        "chisq": float32,
+        "chisq_dof": int,
+        "bank_chisq": float32,
+        "bank_chisq_dof": int,
+        "auto_chisq": float32,
+        "auto_chisq_dof": int,
+        "slide_id": int,
     }
     ifo_out_vals = {
-        'time_index': None,
-        'ifo': None,
-        'snr': None,
-        'chisq': None,
-        'chisq_dof': None,
-        'bank_chisq': None,
-        'bank_chisq_dof': None,
-        'auto_chisq': None,
-        'auto_chisq_dof': None,
-        'slide_id': None,
+        "time_index": None,
+        "ifo": None,
+        "snr": None,
+        "chisq": None,
+        "chisq_dof": None,
+        "bank_chisq": None,
+        "bank_chisq_dof": None,
+        "auto_chisq": None,
+        "auto_chisq_dof": None,
+        "slide_id": None,
     }
     ifo_names = sorted(ifo_out_vals.keys())
     network_out_types = {
-        'dec': float32,
-        'ra': float32,
-        'time_index': int,
-        'coherent_snr': float32,
-        'null_snr': float32,
-        'nifo': int,
-        'my_network_chisq': float32,
-        'reweighted_snr': float32,
-        'slide_id': int,
+        "dec": float32,
+        "ra": float32,
+        "time_index": int,
+        "coherent_snr": float32,
+        "null_snr": float32,
+        "nifo": int,
+        "my_network_chisq": float32,
+        "reweighted_snr": float32,
+        "slide_id": int,
     }
     network_out_vals = {
-        'dec': None,
-        'ra': None,
-        'time_index': None,
-        'coherent_snr': None,
-        'null_snr': None,
-        'nifo': None,
-        'my_network_chisq': None,
-        'reweighted_snr': None,
-        'slide_id': None,
+        "dec": None,
+        "ra": None,
+        "time_index": None,
+        "coherent_snr": None,
+        "null_snr": None,
+        "nifo": None,
+        "my_network_chisq": None,
+        "reweighted_snr": None,
+        "slide_id": None,
     }
     network_names = network_out_vals.keys()
     event_mgr = EventManagerCoherent(
@@ -605,7 +611,7 @@ with ctx:
     )
 
     # Template bank: filtering and thinning
-    logging.info("Read in template bank")
+    logger.info("Read in template bank")
     bank = waveform.FilterBank(
         args.bank_file,
         flen,
@@ -621,20 +627,20 @@ with ctx:
     # Use inj_filter_rejector to reduce the bank to only those templates that
     # might actually find something
     n_bank = len(bank)
-    logging.info("Full template bank size: %d", n_bank)
+    logger.info("Full template bank size: %d", n_bank)
     for ifo in args.instruments:
         bank.template_thinning(inj_filter_rejector[ifo])
-    if not len(bank) == n_bank:
+    if len(bank) != n_bank:
         n_bank = len(bank)
-        logging.info("Template bank size after thinning: %d", n_bank)
+        logger.info("Template bank size after thinning: %d", n_bank)
 
-    logging.info("Calculating antenna pattern functions at every sky position")
+    logger.info("Calculating antenna pattern functions at every sky position")
     antenna_pattern = sky_positions.calculate_antenna_patterns()
 
     # Record the time at which we finished setting things up
     time_setup = time.time() - time_init
 
-    logging.info("Starting the filtering...")
+    logger.info("Starting the filtering...")
     # Loop over templates
     for t_num, template in enumerate(bank):
         # Loop over segments
@@ -647,7 +653,7 @@ with ctx:
                 if not inj_filter_rejector[ifo].template_segment_checker(
                     bank, t_num, stilde[ifo]
                 ):
-                    logging.debug(
+                    logger.debug(
                         "Skipping segment %d/%d with template %d/%d as no "
                         "detectable injection is present",
                         s_num + 1,
@@ -670,12 +676,12 @@ with ctx:
                 event_mgr.new_template(tmplt=template.params, sigmasq=sigmasq)
             if not analyse_segment:
                 continue
-            logging.info(
+            logger.info(
                 "Analyzing template %d/%d, segment %d/%d",
                 t_num + 1,
                 n_bank,
                 s_num + 1,
-                len(segments[ifo])
+                len(segments[ifo]),
             )
             # The following dicts with IFOs as keys are created to store
             # copies of the matched filtering results computed below.
@@ -697,9 +703,7 @@ with ctx:
             # For convenience also store the lengths of the snr_dict values
             wraparound_dict = dict.fromkeys(args.instruments)
             for ifo in args.instruments:
-                logging.debug(
-                    "Filtering template %d/%d, ifo %s", t_num + 1, n_bank, ifo
-                )
+                logger.debug("Filtering template %d/%d, ifo %s", t_num + 1, n_bank, ifo)
                 # The following lines unpack and store copies of the matched
                 # filtering results for the current template, segment, and IFO.
                 # No clustering happens in the coherent search until the end.
@@ -714,13 +718,11 @@ with ctx:
                 ind = ind.astype(np.int32)
                 if inj_filter_rejector[ifo].enabled:
                     trig_times = (
-                        (ind + stilde[ifo].cumulative_index) /
-                        snr_ts.sample_rate +
-                        args.gps_start_time[ifo]
-                    )
-                    inj_idxs = inj_filter_rejector[ifo].find_indices_in_injection_intervals(
-                        trig_times
-                    )
+                        ind + stilde[ifo].cumulative_index
+                    ) / snr_ts.sample_rate + args.gps_start_time[ifo]
+                    inj_idxs = inj_filter_rejector[
+                        ifo
+                    ].find_indices_in_injection_intervals(trig_times)
                     ind = ind[inj_idxs]
                     snrv = snrv[inj_idxs]
 
@@ -728,9 +730,7 @@ with ctx:
                     snr_ts[matched_filter[ifo].segments[s_num].analyze] * norm
                 )
                 wraparound_dict[ifo] = len(snr_dict[ifo])
-                assert (
-                    wraparound_dict[ifo] > 0
-                ), f'SNR time series for {ifo} is empty'
+                assert wraparound_dict[ifo] > 0, f"SNR time series for {ifo} is empty"
                 norm_dict[ifo] = norm
                 corr_dict[ifo] = corr.copy()
                 idx[ifo] = ind
@@ -751,10 +751,10 @@ with ctx:
 
             # Loop over (short) time-slides, starting with the zero-lag
             for slide in range(num_slides):
-                logging.debug("Analyzing slide %d/%d", slide, num_slides)
+                logger.debug("Analyzing slide %d/%d", slide, num_slides)
                 # Loop over sky positions
                 for position_index in range(len(sky_positions)):
-                    logging.debug(
+                    logger.debug(
                         "Analyzing sky position %d/%d",
                         position_index + 1,
                         len(sky_positions),
@@ -765,9 +765,9 @@ with ctx:
                     # kept only if they remain within the time being processed
                     # after the time delay correction from detector to
                     # geocenter due to sky location is applied, i.e., require
-                    # them to be between 0 and len(snr_dict[ifo]). In general
-                    # idx[ifo] - time_delay_idx[slide][position_index][ifo]
-                    # operates on indices to apply a time shift from detctor
+                    # them to be between 0 and len(snr_dict[ifo]). In general,
+                    # subtracting time_delay_idx[slide][position_index][ifo]
+                    # from idx[ifo] applies a time shift from detctor
                     # to geocenter at a given timeslide. The trimming carried
                     # out here to ensure that the starting indices are
                     # legitimate is on the zerolag indices, i.e., the keyword
@@ -777,8 +777,7 @@ with ctx:
                     idx_dict = {
                         ifo: idx[ifo][
                             np.logical_and(
-                                idx[ifo]
-                                > time_delay_idx[0][position_index][ifo],
+                                idx[ifo] > time_delay_idx[0][position_index][ifo],
                                 idx[ifo]
                                 < time_delay_idx[0][position_index][ifo]
                                 + wraparound_dict[ifo],
@@ -801,20 +800,17 @@ with ctx:
                     # as well as the dictionary to enable the wrap around at
                     # each detector prior to searching for coincidences.
                     coinc_idx = coh.get_coinc_indexes(
-                        idx_dict, time_delay_idx[slide][position_index],
-                        args.nifo_sngl_snr_threshold, wraparound_dict
+                        idx_dict,
+                        time_delay_idx[slide][position_index],
+                        args.nifo_sngl_snr_threshold,
+                        wraparound_dict,
                     )
-                    logging.debug(
-                        "Found %d coincident triggers", len(coinc_idx)
-                    )
+                    logger.debug("Found %d coincident triggers", len(coinc_idx))
                     # Time delay is applied to (coincident) indices at the
                     # geocenter to have them at the IFOs (hence the + which
                     # undoes the delay). The wrap around is performed.
                     coinc_idx_det_frame = {
-                        ifo: (
-                            coinc_idx
-                            + time_delay_idx[slide][position_index][ifo]
-                        )
+                        ifo: (coinc_idx + time_delay_idx[slide][position_index][ifo])
                         % wraparound_dict[ifo]
                         for ifo in args.instruments
                     }
@@ -840,24 +836,24 @@ with ctx:
                             args.coinc_threshold,
                             time_delay_idx[slide][position_index],
                         )
-                        logging.debug(
+                        logger.debug(
                             "%d triggers above coincident SNR threshold",
                             len(coinc_idx),
                         )
                         if len(coinc_idx) != 0:
-                            logging.debug(
+                            logger.debug(
                                 "With max coincident SNR = %.2f",
                                 max(rho_coinc),
                             )
                     else:
                         coinc_triggers = {}
-                        logging.debug("No coincident triggers were found")
+                        logger.debug("No coincident triggers were found")
                     # If there are triggers above coinc threshold and more
                     # than 1 IFO, then calculate the coherent statistics for
                     # them and apply the cut on coherent SNR (with threshold
                     # equal to the coinc SNR one)
                     if len(coinc_idx) != 0 and nifo > 1:
-                        logging.debug("Calculating their coherent statistics")
+                        logger.debug("Calculating their coherent statistics")
                         # Plus and cross antenna pattern dictionaries
                         fp = {
                             ifo: antenna_pattern[ifo][position_index][0]
@@ -869,10 +865,10 @@ with ctx:
                         }
                         # The cut is applied after the left vs right
                         # comparison to ensure the arrays have equal lengths
-                        if args.projection == 'left+right':
+                        if args.projection == "left+right":
                             # Left polarized coherent SNR
                             project_l = coh.get_projection_matrix(
-                                fp, fc, sigma, projection='left'
+                                fp, fc, sigma, projection="left"
                             )
                             (
                                 rho_coh_l,
@@ -888,7 +884,7 @@ with ctx:
                             )
                             # Right polarized coherent SNR
                             project_r = coh.get_projection_matrix(
-                                fp, fc, sigma, projection='right'
+                                fp, fc, sigma, projection="right"
                             )
                             (
                                 rho_coh_r,
@@ -911,25 +907,17 @@ with ctx:
                             rho_coh_r = rho_coh_r[lr_above]
                             coinc_idx_l = coinc_idx_l[lr_above]
                             coinc_idx_r = coinc_idx_r[lr_above]
-                            for ifo in coinc_triggers_l.keys():
-                                coinc_triggers_l[ifo] = coinc_triggers_l[ifo][
-                                    lr_above
-                                ]
-                            for ifo in coinc_triggers_r.keys():
-                                coinc_triggers_r[ifo] = coinc_triggers_r[ifo][
-                                    lr_above
-                                ]
+                            for ifo in coinc_triggers_l:
+                                coinc_triggers_l[ifo] = coinc_triggers_l[ifo][lr_above]
+                            for ifo in coinc_triggers_r:
+                                coinc_triggers_r[ifo] = coinc_triggers_r[ifo][lr_above]
                             rho_coinc_l = rho_coinc_l[lr_above]
                             rho_coinc_r = rho_coinc_r[lr_above]
                             # Point by point, track the larger of the two
                             # and store its information
                             max_idx = np.argmax([rho_coh_l, rho_coh_r], axis=0)
-                            rho_coh = np.where(
-                                max_idx == 0, rho_coh_l, rho_coh_r
-                            )
-                            coinc_idx = np.where(
-                                max_idx == 0, coinc_idx_l, coinc_idx_r
-                            )
+                            rho_coh = np.where(max_idx == 0, rho_coh_l, rho_coh_r)
+                            coinc_idx = np.where(max_idx == 0, coinc_idx_l, coinc_idx_r)
                             coinc_triggers = {
                                 ifo: np.where(
                                     max_idx == 0,
@@ -938,9 +926,7 @@ with ctx:
                                 )
                                 for ifo in coinc_triggers_l
                             }
-                            rho_coinc = np.where(
-                                max_idx == 0, rho_coinc_l, rho_coinc_r
-                            )
+                            rho_coinc = np.where(max_idx == 0, rho_coinc_l, rho_coinc_r)
                         else:
                             project = coh.get_projection_matrix(
                                 fp, fc, sigma, projection=args.projection
@@ -957,14 +943,12 @@ with ctx:
                                 project,
                                 rho_coinc,
                             )
-                        logging.debug(
+                        logger.debug(
                             "%d triggers above coherent SNR threshold",
                             len(rho_coh),
                         )
                         if len(coinc_idx) != 0:
-                            logging.debug(
-                                "With max coherent SNR = %.2f", max(rho_coh)
-                            )
+                            logger.debug("With max coherent SNR = %.2f", max(rho_coh))
                             # Calculate the null SNR and apply the null SNR cut
                             (
                                 null,
@@ -982,13 +966,9 @@ with ctx:
                                 snrv=coinc_triggers,
                                 index=coinc_idx,
                             )
-                            logging.debug(
-                                "%d triggers above null threshold", len(null)
-                            )
+                            logger.debug("%d triggers above null threshold", len(null))
                             if len(coinc_idx) != 0:
-                                logging.debug(
-                                    "With max null SNR = %.2f", max(null)
-                                )
+                                logger.debug("With max null SNR = %.2f", max(null))
                     # Now calculate the individual detector chi2 values
                     # and the SNR reweighted by chi2 and by null SNR
                     # (no cut on reweighted SNR is applied).
@@ -1002,8 +982,7 @@ with ctx:
                         # around is performed.
                         coinc_idx_det_frame = {
                             ifo: (
-                                coinc_idx
-                                + time_delay_idx[slide][position_index][ifo]
+                                coinc_idx + time_delay_idx[slide][position_index][ifo]
                             )
                             % wraparound_dict[ifo]
                             for ifo in args.instruments
@@ -1037,7 +1016,9 @@ with ctx:
                                     template,
                                 )
                                 power_chisq_arrays[ifo][new_needed_idx] = new_chisq
-                                power_chisq_dof_arrays[ifo][new_needed_idx] = new_chisq_dof
+                                power_chisq_dof_arrays[ifo][new_needed_idx] = (
+                                    new_chisq_dof
+                                )
                                 del new_chisq, new_chisq_dof, new_needed_idx
                             chisq[ifo] = power_chisq_arrays[ifo][needed_idx]
                             chisq_dof[ifo] = power_chisq_dof_arrays[ifo][needed_idx]
@@ -1082,20 +1063,19 @@ with ctx:
                         # remaining triggers
                         for ifo in args.instruments:
                             (
-                                ifo_out_vals['bank_chisq'],
-                                ifo_out_vals['bank_chisq_dof'],
+                                ifo_out_vals["bank_chisq"],
+                                ifo_out_vals["bank_chisq_dof"],
                             ) = bank_chisq.values(
                                 template,
                                 stilde[ifo].psd,
                                 stilde[ifo],
                                 coherent_ifo_trigs[ifo],
                                 1,  # coherent_ifo_trigs already normalized
-                                coinc_idx_det_frame[ifo]
-                                + stilde[ifo].analyze.start,
+                                coinc_idx_det_frame[ifo] + stilde[ifo].analyze.start,
                             )
                             (
-                                ifo_out_vals['auto_chisq'],
-                                ifo_out_vals['auto_chisq_dof'],
+                                ifo_out_vals["auto_chisq"],
+                                ifo_out_vals["auto_chisq_dof"],
                             ) = autochisq.values(
                                 snr_dict[ifo],
                                 coinc_idx_det_frame[ifo],
@@ -1105,51 +1085,47 @@ with ctx:
                                 stilde=stilde[ifo],
                                 low_frequency_cutoff=flow,
                             )
-                            ifo_out_vals['chisq'] = chisq[ifo]
-                            ifo_out_vals['chisq_dof'] = chisq_dof[ifo]
-                            ifo_out_vals['time_index'] = (
-                                coinc_idx_det_frame[ifo]
-                                + stilde[ifo].cumulative_index
+                            ifo_out_vals["chisq"] = chisq[ifo]
+                            ifo_out_vals["chisq_dof"] = chisq_dof[ifo]
+                            ifo_out_vals["time_index"] = (
+                                coinc_idx_det_frame[ifo] + stilde[ifo].cumulative_index
                             )
-                            ifo_out_vals['snr'] = coherent_ifo_trigs[ifo]
+                            ifo_out_vals["snr"] = coherent_ifo_trigs[ifo]
                             # IFO is stored as an int
-                            ifo_out_vals['ifo'] = [
-                                event_mgr.ifo_dict[ifo]
-                            ] * num_events
+                            ifo_out_vals["ifo"] = [event_mgr.ifo_dict[ifo]] * num_events
                             # Time slide ID
-                            ifo_out_vals['slide_id'] = [slide] * num_events
+                            ifo_out_vals["slide_id"] = [slide] * num_events
                             event_mgr.add_template_events_to_ifo(
                                 ifo,
                                 ifo_names,
                                 [ifo_out_vals[n] for n in ifo_names],
                             )
                         if nifo > 1:
-                            network_out_vals['coherent_snr'] = rho_coh
-                            network_out_vals['null_snr'] = null
+                            network_out_vals["coherent_snr"] = rho_coh
+                            network_out_vals["null_snr"] = null
                         else:
-                            network_out_vals['coherent_snr'] = abs(
+                            network_out_vals["coherent_snr"] = abs(
                                 snr_dict[args.instruments[0]][
                                     coinc_idx_det_frame[args.instruments[0]]
                                 ]
                             )
-                        network_out_vals['reweighted_snr'] = reweighted_snr
-                        network_out_vals['my_network_chisq'] = np.real(
+                        network_out_vals["reweighted_snr"] = reweighted_snr
+                        network_out_vals["my_network_chisq"] = np.real(
                             network_chisq_dict
                         )
                         # coinc_idx has the geocenter indices of triggers.
                         # The wrap around happened in get_coinc_indices.
-                        network_out_vals['time_index'] = (
-                            coinc_idx
-                            + stilde[args.instruments[0]].cumulative_index
+                        network_out_vals["time_index"] = (
+                            coinc_idx + stilde[args.instruments[0]].cumulative_index
                         )
-                        network_out_vals['nifo'] = [nifo] * num_events
-                        network_out_vals['dec'] = [
+                        network_out_vals["nifo"] = [nifo] * num_events
+                        network_out_vals["dec"] = [
                             sky_positions.decs[position_index]
                         ] * num_events
-                        network_out_vals['ra'] = [
+                        network_out_vals["ra"] = [
                             sky_positions.ras[position_index]
                         ] * num_events
-                        network_out_vals['slide_id'] = [slide] * num_events
+                        network_out_vals["slide_id"] = [slide] * num_events
                         event_mgr.add_template_events_to_network(
                             network_names,
                             [network_out_vals[n] for n in network_names],
@@ -1163,28 +1139,24 @@ with ctx:
                 cluster_window = int(template.chirp_length * sample_rate)
             # Cluster template events by slide
             for slide in range(num_slides):
-                logging.debug("Clustering slide %d", slide)
+                logger.debug("Clustering slide %d", slide)
                 event_mgr.cluster_template_network_events(
-                    'time_index', 'reweighted_snr', cluster_window, slide=slide
+                    "time_index", "reweighted_snr", cluster_window, slide=slide
                 )
         # Left loop over segments
         event_mgr.finalize_template_events()
     # Left loop over templates
-    logging.info("Filtering completed")
+    logger.info("Filtering completed")
 
 # Record some stats about performance
 time_stop = time.time()
 run_time = time_stop - time_init
 event_mgr.save_performance(
-    num_cpu_cores,
-    len(segments[args.instruments[0]]),
-    n_bank,
-    run_time,
-    time_setup
+    num_cpu_cores, len(segments[args.instruments[0]]), n_bank, run_time, time_setup
 )
 
-logging.info("Writing output")
+logger.info("Writing output")
 event_mgr.write_events(args.output)
 
-logging.info("Finished")
-logging.info("Time to complete analysis: %.0f s", time.time() - time_init)
+logger.info("Finished")
+logger.info("Time to complete analysis: %.0f s", time.time() - time_init)

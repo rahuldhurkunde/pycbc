@@ -48,7 +48,7 @@ from .eventmgr_cython import (
     timecoincidence_getslideint,
 )
 
-logger = logging.getLogger("pycbc.events.coinc")
+logger = logging.getLogger(__name__)
 
 
 def background_bin_from_string(background_bins, data):
@@ -82,7 +82,7 @@ def background_bin_from_string(background_bins, data):
         bin_type_list = bin_type_list.split(",")
         boundary_list = boundary_list.split(",")
 
-        for bin_type, boundary in zip(bin_type_list, boundary_list):
+        for bin_type, boundary in zip(bin_type_list, boundary_list, strict=True):
             if boundary[0:2] == "lt":
                 member_func = lambda vals, bd=boundary: vals < float(bd[2:])
             elif boundary[0:2] == "gt":
@@ -136,15 +136,12 @@ def background_bin_from_string(background_bins, data):
                 )
                 cached_values[bin_type] = vals
             else:
-                raise ValueError("Invalid bin type %s" % bin_type)
+                raise ValueError(f"Invalid bin type {bin_type}")
 
             sub_locs = member_func(vals)
             sub_locs = numpy.where(sub_locs)[0]
-            if locs is not None:
-                # find intersection of boundary conditions
-                locs = numpy.intersect1d(locs, sub_locs)
-            else:
-                locs = sub_locs
+            # find intersection of boundary conditions
+            locs = numpy.intersect1d(locs, sub_locs) if locs is not None else sub_locs
 
         # make sure we don't reuse anything from an earlier bin
         locs = numpy.delete(locs, numpy.where(numpy.isin(locs, used))[0])
@@ -190,7 +187,7 @@ def timeslide_durations(start1, start2, end1, end2, timeslide_offsets):
     return numpy.array(durations)
 
 
-def time_coincidence(t1, t2, window, slide_step=0):
+def time_coincidence(t1, t2, window, slide_step=0, max_slide=None):
     """
     Find coincidences by time window
 
@@ -205,6 +202,9 @@ def time_coincidence(t1, t2, window, slide_step=0):
     slide_step : float (default 0)
         If calculating background coincidences, the interval between background
         slides, arbitrary units (usually s)
+    max_slide : int, optional
+        If given, restrict background coincidences to ``|slide| <= max_slide``
+        using bounded time-window search instead of full-run modulo folding.
 
     Returns
     -------
@@ -216,6 +216,27 @@ def time_coincidence(t1, t2, window, slide_step=0):
         Array of slide ids
 
     """
+    if slide_step and max_slide is not None:
+        sort1 = t1.argsort()
+        sort2 = t2.argsort()
+        t1_s = t1[sort1]
+        t2_s = t2[sort2]
+        max_w = max_slide * slide_step + window
+        left = t2_s.searchsorted(t1_s - max_w)
+        right = t2_s.searchsorted(t1_s + max_w)
+        lenidx = timecoincidence_findidxlen(left, right, len(left))
+        idx1 = numpy.zeros(lenidx, dtype=numpy.uint32)
+        idx2 = numpy.zeros(lenidx, dtype=numpy.uint32)
+        timecoincidence_constructidxs(
+            idx1, idx2, sort1, sort2, left, right, len(left), len(sort2)
+        )
+        dt = t1[idx1] - t2[idx2]
+        slide = numpy.rint(dt / slide_step).astype(numpy.int32)
+        keep = (numpy.abs(dt - slide * slide_step) <= window) & (
+            numpy.abs(slide) <= max_slide
+        )
+        return idx1[keep], idx2[keep], slide[keep]
+
     if slide_step:
         length1 = len(t1)
         length2 = len(t2)
@@ -256,7 +277,9 @@ def time_coincidence(t1, t2, window, slide_step=0):
     return idx1, idx2, slide
 
 
-def time_multi_coincidence(times, slide_step=0, slop=0.003, pivot="H1", fixed="L1"):
+def time_multi_coincidence(
+    times, slide_step=0, slop=0.003, pivot="H1", fixed="L1", max_slide=None
+):
     """
     Find multi detector coincidences.
 
@@ -274,6 +297,8 @@ def time_multi_coincidence(times, slide_step=0, slop=0.003, pivot="H1", fixed="L
         The other ifo used in first stage coincidence, subsequently used as a
         time reference for additional ifos. All other ifos are not time shifted
         relative to this ifo
+    max_slide: int, optional
+        If given, restrict background coincidences to ``|slide| <= max_slide``.
 
     Returns
     -------
@@ -294,7 +319,11 @@ def time_multi_coincidence(times, slide_step=0, slop=0.003, pivot="H1", fixed="L
 
     # Find coincs between the 'pivot' and 'fixed' detectors as in 2-ifo case
     pivot_id, fix_id, slide = time_coincidence(
-        times[pivot], times[fixed], win(pivot, fixed), slide_step=slide_step
+        times[pivot],
+        times[fixed],
+        win(pivot, fixed),
+        slide_step=slide_step,
+        max_slide=max_slide,
     )
 
     # Additional detectors do not slide independently of the 'fixed' one
@@ -308,7 +337,7 @@ def time_multi_coincidence(times, slide_step=0, slop=0.003, pivot="H1", fixed="L
     ctimes = {fixed: fixed_time, pivot: pivot_time}
     ids = {fixed: fix_id, pivot: pivot_id}
 
-    dep_ifos = [ifo for ifo in times.keys() if ifo != fixed and ifo != pivot]
+    dep_ifos = [ifo for ifo in times if ifo != fixed and ifo != pivot]
     for ifo1 in dep_ifos:
         # FIXME - make this loop into a function?
 
@@ -346,9 +375,9 @@ def time_multi_coincidence(times, slide_step=0, slop=0.003, pivot="H1", fixed="L
                 #  jobs. For these, arbitrarily keep the first trigger and
                 #  discard the second (and any subsequent ones).
                 logger.warning(
-                    "Triggers in %s are closer than coincidence "
-                    "window, 1 or more coincs will be discarded. "
-                    "This is a warning, not an error." % ifo1
+                    "Triggers in %s are closer than coincidence window, 1 or more "
+                    "coincs will be discarded. This is a warning, not an error.",
+                    ifo1,
                 )
             # identify indices of times in ifo1 that form coincs with ifo2
             dep_ids = left[nz]
@@ -441,7 +470,7 @@ def cluster_coincs_multiifo(stat, time_coincs, timeslide_id, slide, window, **kw
         The set of indices corresponding to the surviving coincidences
 
     """
-    time_coinc_zip = list(zip(*time_coincs))
+    time_coinc_zip = list(zip(*time_coincs, strict=True))
     if len(time_coinc_zip) == 0:
         logger.info("No coincident triggers.")
         return numpy.array([])
@@ -451,7 +480,7 @@ def cluster_coincs_multiifo(stat, time_coincs, timeslide_id, slide, window, **kw
     for tc in time_coinc_zip:
         time_avg_num.append(mean_if_greater_than_zero(tc))
 
-    time_avg, num_ifos = zip(*time_avg_num)
+    time_avg, num_ifos = zip(*time_avg_num, strict=True)
 
     time_avg = numpy.array(time_avg)
     num_ifos = numpy.array(num_ifos)
@@ -499,7 +528,7 @@ def mean_if_greater_than_zero(vals):
     return vals[above_zero].mean(), above_zero.sum()
 
 
-def cluster_over_time(stat, time, window, method="python", argmax=numpy.argmax):
+def cluster_over_time(stat, time, window, method="cython", argmax=numpy.argmax):
     """
     Cluster generalized transient events over time via maximum stat over a
     symmetric sliding window
@@ -661,7 +690,7 @@ class MultiRingBuffer:
 
     def add(self, indices, values):
         """Add triggers in 'values' to the buffers indicated by the indices"""
-        for i, v in zip(indices, values):
+        for i, v in zip(indices, values, strict=True):
             # Expand ring buffer size if needed
             if self.valid_ends[i] == len(self.buffer[i]):
                 # First clear out any old triggers before resizing
@@ -691,10 +720,7 @@ class MultiRingBuffer:
 
     def valid_slice(self, buffer_index):
         """Return the valid slice for this buffer index"""
-        ret_slice = slice(
-            self.valid_starts[buffer_index], self.valid_ends[buffer_index]
-        )
-        return ret_slice
+        return slice(self.valid_starts[buffer_index], self.valid_ends[buffer_index])
 
     def expire_vector(self, buffer_index):
         """Return the expiration vector of a given ring buffer"""
@@ -1398,6 +1424,7 @@ class LiveCoincTimeslideBackgroundEstimator:
             [self.ifos[0], self.ifos[1]],
             [self.ifos[1], self.ifos[0]],
             [[0, -1], [-1, 0]],
+            strict=True,
         ):
             if fixed_ifo not in valid_ifos:
                 # This ifo is not online now, so no new triggers or coincs
@@ -1511,18 +1538,14 @@ class LiveCoincTimeslideBackgroundEstimator:
                 win_min = int(min_end // self.analysis_block)
                 win_max = int(cur_max_time // self.analysis_block)
                 self.active_injection_veto_chunks = (
-                    self.injection_veto_chunks
-                    & frozenset(range(win_min, win_max + 1))
+                    self.injection_veto_chunks & frozenset(range(win_min, win_max + 1))
                 )
 
             any_loud = (
-                (self.ifar_remove_threshold is not None and self.loud_chunks)
-                or self.active_injection_veto_chunks
-            )
+                self.ifar_remove_threshold is not None and self.loud_chunks
+            ) or self.active_injection_veto_chunks
             if any_loud:
-                good = self._filter_loud_coincs(
-                    cstat, ctime0, ctime1, offsets, min_end
-                )
+                good = self._filter_loud_coincs(cstat, ctime0, ctime1, offsets, min_end)
 
             logger.info("Clustering %s coincs", ppdets(self.ifos, "-"))
             cluster_window = self.analysis_block + 2 * self.time_window
@@ -1638,15 +1661,13 @@ class LiveCoincTimeslideBackgroundEstimator:
         # update's background triggers; only when return_background_info=True.
         if _bkg_info is not None:
             coinc_results["background_coincs/stat"] = _bkg_info["stat"]
-            coinc_results[f"background_coincs/{self.ifos[0]}/end_time"] = (
-                _bkg_info["end_time_0"]
-            )
-            coinc_results[f"background_coincs/{self.ifos[1]}/end_time"] = (
-                _bkg_info["end_time_1"]
-            )
-            coinc_results["background_coincs/template_id"] = (
-                _bkg_info["template_id"]
-            )
+            coinc_results[f"background_coincs/{self.ifos[0]}/end_time"] = _bkg_info[
+                "end_time_0"
+            ]
+            coinc_results[f"background_coincs/{self.ifos[1]}/end_time"] = _bkg_info[
+                "end_time_1"
+            ]
+            coinc_results["background_coincs/template_id"] = _bkg_info["template_id"]
             coinc_results["background_coincs/offset"] = _bkg_info["offset"]
 
         return num_background, coinc_results
@@ -1695,7 +1716,7 @@ class LiveCoincTimeslideBackgroundEstimator:
         )
 
         # If there are no results just return
-        valid_ifos = [k for k in results.keys() if results[k] and k in self.ifos]
+        valid_ifos = [k for k in results if results[k] and k in self.ifos]
         if len(valid_ifos) == 0:
             return {}
 

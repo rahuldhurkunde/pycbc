@@ -28,32 +28,42 @@ utilities.
 
 import logging
 from math import sqrt
+
 import numpy
 
-from pycbc.types import TimeSeries, FrequencySeries, zeros, Array
-from pycbc.types import complex_same_precision_as, real_same_precision_as
-from pycbc.fft import fft, ifft, IFFT
+import pycbc
 import pycbc.scheme
 from pycbc import events
 from pycbc.events import ranking
-import pycbc
+from pycbc.fft import IFFT, fft, ifft
+from pycbc.types import (
+    Array,
+    FrequencySeries,
+    TimeSeries,
+    complex_same_precision_as,
+    real_same_precision_as,
+    zeros,
+)
 
-logger = logging.getLogger('pycbc.filter.matchedfilter')
+logger = logging.getLogger(__name__)
 
-BACKEND_PREFIX="pycbc.filter.matchedfilter_"
+BACKEND_PREFIX = "pycbc.filter.matchedfilter_"
+
 
 @pycbc.scheme.schemed(BACKEND_PREFIX)
 def correlate(x, y, z):
-    err_msg = "This function is a stub that should be overridden using the "
-    err_msg += "scheme. You shouldn't be seeing this error!"
-    raise ValueError(err_msg)
+    raise NotImplementedError(
+        "This function is a stub that should be overridden using the "
+        "scheme. You shouldn't be seeing this error!"
+    )
 
 
-class BatchCorrelator(object):
-    """ Create a batch correlation engine
-    """
+class BatchCorrelator:
+    """Create a batch correlation engine"""
+
     def __init__(self, xs, zs, size):
-        """ Correlate x and y, store in z. Arrays need not be equal length, but
+        """
+        Correlate x and y, store in z. Arrays need not be equal length, but
         must be at least size long and of the same dtype. No error checking
         will be performed, so be careful. All dtypes must be complex64.
         Note, must be created within the processing context that it will be used in.
@@ -79,16 +89,18 @@ class BatchCorrelator(object):
 
 @pycbc.scheme.schemed(BACKEND_PREFIX)
 def _correlate_factory(x, y, z):
-    err_msg = "This class is a stub that should be overridden using the "
-    err_msg += "scheme. You shouldn't be seeing this error!"
-    raise ValueError(err_msg)
+    raise NotImplementedError(
+        "This class is a stub that should be overridden using the "
+        "scheme. You shouldn't be seeing this error!"
+    )
 
 
-class Correlator(object):
-    """ Create a correlator engine
+class Correlator:
+    """
+    Create a correlator engine
 
     Parameters
-    ---------
+    ----------
     x : complex64
       Input pycbc.types.Array (or subclass); it will be conjugated
     y : complex64
@@ -99,10 +111,12 @@ class Correlator(object):
 
     The addresses in memory of the data of all three parameter vectors
     must be the same modulo pycbc.PYCBC_ALIGNMENT
+
     """
+
     def __new__(cls, *args, **kwargs):
         real_cls = _correlate_factory(*args, **kwargs)
-        return real_cls(*args, **kwargs) # pylint:disable=not-callable
+        return real_cls(*args, **kwargs)  # pylint:disable=not-callable
 
 
 # The class below should serve as the parent for all schemed classes.
@@ -113,7 +127,7 @@ class Correlator(object):
 #    http://stackoverflow.com/questions/2025562/inherit-docstrings-in-python-class-inheritance
 #
 # will work? Is there a better way?
-class _BaseCorrelator(object):
+class _BaseCorrelator:
     def correlate(self):
         """
         Compute the correlation of the vectors specified at object
@@ -123,15 +137,28 @@ class _BaseCorrelator(object):
         changing between invocations, but not their locations in memory
         or length.
         """
-        pass
 
 
-class MatchedFilterControl(object):
-    def __init__(self, low_frequency_cutoff, high_frequency_cutoff, snr_threshold, tlen,
-                 delta_f, dtype, segment_list, template_output, use_cluster,
-                 downsample_factor=1, upsample_threshold=1, upsample_method='pruned_fft',
-                 gpu_callback_method='none', cluster_function='symmetric'):
-        """ Create a matched filter engine.
+class MatchedFilterControl:
+    def __init__(
+        self,
+        low_frequency_cutoff,
+        high_frequency_cutoff,
+        snr_threshold,
+        tlen,
+        delta_f,
+        dtype,
+        segment_list,
+        template_output,
+        use_cluster,
+        downsample_factor=1,
+        upsample_threshold=1,
+        upsample_method="pruned_fft",
+        gpu_callback_method="none",
+        cluster_function="symmetric",
+    ):
+        """
+        Create a matched filter engine.
 
         Parameters
         ----------
@@ -162,20 +189,23 @@ class MatchedFilterControl(object):
             sliding forward window; if 'symmetric', each window's peak is compared
             to the windows before and after it, and only kept as a trigger if larger
             than both.
+
         """
         # Assuming analysis time is constant across templates and segments, also
         # delta_f is constant across segments.
         self.tlen = tlen
         self.flen = self.tlen / 2 + 1
         self.delta_f = delta_f
-        self.delta_t = 1.0/(self.delta_f * self.tlen)
+        self.delta_t = 1.0 / (self.delta_f * self.tlen)
         self.dtype = dtype
         self.snr_threshold = snr_threshold
         self.flow = low_frequency_cutoff
         self.fhigh = high_frequency_cutoff
         self.gpu_callback_method = gpu_callback_method
-        if cluster_function not in ['symmetric', 'findchirp']:
-            raise ValueError("MatchedFilter: 'cluster_function' must be either 'symmetric' or 'findchirp'")
+        if cluster_function not in ["symmetric", "findchirp"]:
+            raise ValueError(
+                "MatchedFilter: 'cluster_function' must be either 'symmetric' or 'findchirp'"
+            )
         self.cluster_function = cluster_function
         self.segments = segment_list
         self.htilde = template_output
@@ -184,64 +214,78 @@ class MatchedFilterControl(object):
             self.snr_mem = zeros(self.tlen, dtype=self.dtype)
             self.corr_mem = zeros(self.tlen, dtype=self.dtype)
 
-            if use_cluster and (cluster_function == 'symmetric'):
-                self.matched_filter_and_cluster = self.full_matched_filter_and_cluster_symm
+            if use_cluster and (cluster_function == "symmetric"):
+                self.matched_filter_and_cluster = (
+                    self.full_matched_filter_and_cluster_symm
+                )
                 # setup the threasholding/clustering operations for each segment
                 self.threshold_and_clusterers = []
                 for seg in self.segments:
                     thresh = events.ThresholdCluster(self.snr_mem[seg.analyze])
                     self.threshold_and_clusterers.append(thresh)
-            elif use_cluster and (cluster_function == 'findchirp'):
-                self.matched_filter_and_cluster = self.full_matched_filter_and_cluster_fc
+            elif use_cluster and (cluster_function == "findchirp"):
+                self.matched_filter_and_cluster = (
+                    self.full_matched_filter_and_cluster_fc
+                )
             else:
                 self.matched_filter_and_cluster = self.full_matched_filter_thresh_only
 
             # Assuming analysis time is constant across templates and segments, also
             # delta_f is constant across segments.
-            self.kmin, self.kmax = get_cutoff_indices(self.flow, self.fhigh,
-                                                      self.delta_f, self.tlen)
+            self.kmin, self.kmax = get_cutoff_indices(
+                self.flow, self.fhigh, self.delta_f, self.tlen
+            )
 
             # Set up the correlation operations for each analysis segment
             corr_slice = slice(self.kmin, self.kmax)
             self.correlators = []
             for seg in self.segments:
-                corr = Correlator(self.htilde[corr_slice],
-                                  seg[corr_slice],
-                                  self.corr_mem[corr_slice])
+                corr = Correlator(
+                    self.htilde[corr_slice], seg[corr_slice], self.corr_mem[corr_slice]
+                )
                 self.correlators.append(corr)
 
             # setup up the ifft we will do
             self.ifft = IFFT(self.corr_mem, self.snr_mem)
 
         elif downsample_factor >= 1:
-            self.matched_filter_and_cluster = self.hierarchical_matched_filter_and_cluster
+            self.matched_filter_and_cluster = (
+                self.hierarchical_matched_filter_and_cluster
+            )
             self.downsample_factor = downsample_factor
             self.upsample_method = upsample_method
             self.upsample_threshold = upsample_threshold
 
-            N_full = self.tlen
-            N_red = N_full / downsample_factor
-            self.kmin_full, self.kmax_full = get_cutoff_indices(self.flow,
-                                              self.fhigh, self.delta_f, N_full)
+            tlen_full = self.tlen
+            tlen_red = tlen_full / downsample_factor
+            self.kmin_full, self.kmax_full = get_cutoff_indices(
+                self.flow, self.fhigh, self.delta_f, tlen_full
+            )
 
-            self.kmin_red, _ = get_cutoff_indices(self.flow,
-                                                  self.fhigh, self.delta_f, N_red)
+            self.kmin_red, _ = get_cutoff_indices(
+                self.flow, self.fhigh, self.delta_f, tlen_red
+            )
 
-            if self.kmax_full < N_red:
+            if self.kmax_full < tlen_red:
                 self.kmax_red = self.kmax_full
             else:
-                self.kmax_red = N_red - 1
+                self.kmax_red = tlen_red - 1
 
-            self.snr_mem = zeros(N_red, dtype=self.dtype)
-            self.corr_mem_full = FrequencySeries(zeros(N_full, dtype=self.dtype), delta_f=self.delta_f)
-            self.corr_mem = Array(self.corr_mem_full[0:N_red], copy=False)
-            self.inter_vec = zeros(N_full, dtype=self.dtype)
+            self.snr_mem = zeros(tlen_red, dtype=self.dtype)
+            self.corr_mem_full = FrequencySeries(
+                zeros(tlen_full, dtype=self.dtype), delta_f=self.delta_f
+            )
+            self.corr_mem = Array(self.corr_mem_full[0:tlen_red], copy=False)
+            self.inter_vec = zeros(tlen_full, dtype=self.dtype)
 
         else:
             raise ValueError("Invalid downsample factor")
 
-    def full_matched_filter_and_cluster_symm(self, segnum, template_norm, window, epoch=None):
-        """ Returns the complex snr timeseries, normalization of the complex snr,
+    def full_matched_filter_and_cluster_symm(
+        self, segnum, template_norm, window, epoch=None
+    ):
+        """
+        Returns the complex snr timeseries, normalization of the complex snr,
         the correlation vector frequency series, the list of indices of the
         triggers, and the snr values at the trigger locations. Returns empty
         lists for these for points that are not above the threshold.
@@ -270,11 +314,14 @@ class MatchedFilterControl(object):
             List of indices of the triggers.
         snrv : Array
             The snr values at the trigger locations.
+
         """
         norm = (4.0 * self.delta_f) / sqrt(template_norm)
         self.correlators[segnum].correlate()
         self.ifft.execute()
-        snrv, idx = self.threshold_and_clusterers[segnum].threshold_and_cluster(self.snr_threshold / norm, window)
+        snrv, idx = self.threshold_and_clusterers[segnum].threshold_and_cluster(
+            self.snr_threshold / norm, window
+        )
 
         if len(idx) == 0:
             return [], [], [], [], []
@@ -285,8 +332,11 @@ class MatchedFilterControl(object):
         corr = FrequencySeries(self.corr_mem, delta_f=self.delta_f, copy=False)
         return snr, norm, corr, idx, snrv
 
-    def full_matched_filter_and_cluster_fc(self, segnum, template_norm, window, epoch=None):
-        """ Returns the complex snr timeseries, normalization of the complex snr,
+    def full_matched_filter_and_cluster_fc(
+        self, segnum, template_norm, window, epoch=None
+    ):
+        """
+        Returns the complex snr timeseries, normalization of the complex snr,
         the correlation vector frequency series, the list of indices of the
         triggers, and the snr values at the trigger locations. Returns empty
         lists for these for points that are not above the threshold.
@@ -315,12 +365,14 @@ class MatchedFilterControl(object):
             List of indices of the triggers.
         snrv : Array
             The snr values at the trigger locations.
+
         """
         norm = (4.0 * self.delta_f) / sqrt(template_norm)
         self.correlators[segnum].correlate()
         self.ifft.execute()
-        idx, snrv = events.threshold(self.snr_mem[self.segments[segnum].analyze],
-                                     self.snr_threshold / norm)
+        idx, snrv = events.threshold(
+            self.snr_mem[self.segments[segnum].analyze], self.snr_threshold / norm
+        )
         idx, snrv = events.cluster_reduce(idx, snrv, window)
 
         if len(idx) == 0:
@@ -332,8 +384,15 @@ class MatchedFilterControl(object):
         corr = FrequencySeries(self.corr_mem, delta_f=self.delta_f, copy=False)
         return snr, norm, corr, idx, snrv
 
-    def full_matched_filter_thresh_only(self, segnum, template_norm, window=None, epoch=None):
-        """ Returns the complex snr timeseries, normalization of the complex snr,
+    def full_matched_filter_thresh_only(
+        self,
+        segnum,
+        template_norm,
+        window=None,  # noqa: ARG002
+        epoch=None,
+    ):
+        """
+        Returns the complex snr timeseries, normalization of the complex snr,
         the correlation vector frequency series, the list of indices of the
         triggers, and the snr values at the trigger locations. Returns empty
         lists for these for points that are not above the threshold.
@@ -363,12 +422,14 @@ class MatchedFilterControl(object):
             List of indices of the triggers.
         snrv : Array
             The snr values at the trigger locations.
+
         """
         norm = (4.0 * self.delta_f) / sqrt(template_norm)
         self.correlators[segnum].correlate()
         self.ifft.execute()
-        idx, snrv = events.threshold_only(self.snr_mem[self.segments[segnum].analyze],
-                                          self.snr_threshold / norm)
+        idx, snrv = events.threshold_only(
+            self.snr_mem[self.segments[segnum].analyze], self.snr_threshold / norm
+        )
         logger.info("%d points above threshold", len(idx))
 
         snr = TimeSeries(self.snr_mem, epoch=epoch, delta_t=self.delta_t, copy=False)
@@ -376,7 +437,8 @@ class MatchedFilterControl(object):
         return snr, norm, corr, idx, snrv
 
     def hierarchical_matched_filter_and_cluster(self, segnum, template_norm, window):
-        """ Returns the complex snr timeseries, normalization of the complex snr,
+        """
+        Returns the complex snr timeseries, normalization of the complex snr,
         the correlation vector frequency series, the list of indices of the
         triggers, and the snr values at the trigger locations. Returns empty
         lists for these for points that are not above the threshold.
@@ -404,78 +466,105 @@ class MatchedFilterControl(object):
             List of indices of the triggers.
         snrv : Array
             The snr values at the trigger locations.
+
         """
-        from pycbc.fft.fftw_pruned import pruned_c2cifft, fft_transpose
+        from pycbc.fft.fftw_pruned import fft_transpose, pruned_c2cifft
+
         htilde = self.htilde
         stilde = self.segments[segnum]
 
         norm = (4.0 * stilde.delta_f) / sqrt(template_norm)
 
-        correlate(htilde[self.kmin_red:self.kmax_red],
-                  stilde[self.kmin_red:self.kmax_red],
-                  self.corr_mem[self.kmin_red:self.kmax_red])
+        correlate(
+            htilde[self.kmin_red : self.kmax_red],
+            stilde[self.kmin_red : self.kmax_red],
+            self.corr_mem[self.kmin_red : self.kmax_red],
+        )
 
         ifft(self.corr_mem, self.snr_mem)
 
-        if not hasattr(stilde, 'red_analyze'):
-            stilde.red_analyze = \
-                             slice(stilde.analyze.start/self.downsample_factor,
-                                   stilde.analyze.stop/self.downsample_factor)
+        if not hasattr(stilde, "red_analyze"):
+            stilde.red_analyze = slice(
+                stilde.analyze.start / self.downsample_factor,
+                stilde.analyze.stop / self.downsample_factor,
+            )
 
-
-        idx_red, snrv_red = events.threshold(self.snr_mem[stilde.red_analyze],
-                                self.snr_threshold / norm * self.upsample_threshold)
+        idx_red, snrv_red = events.threshold(
+            self.snr_mem[stilde.red_analyze],
+            self.snr_threshold / norm * self.upsample_threshold,
+        )
         if len(idx_red) == 0:
             return [], None, [], [], []
 
-        idx_red, _ = events.cluster_reduce(idx_red, snrv_red, window / self.downsample_factor)
-        logger.info("%d points above threshold at reduced resolution",
-                    len(idx_red))
+        idx_red, _ = events.cluster_reduce(
+            idx_red, snrv_red, window / self.downsample_factor
+        )
+        logger.info("%d points above threshold at reduced resolution", len(idx_red))
 
         # The fancy upsampling is here
-        if self.upsample_method=='pruned_fft':
-            idx = (idx_red + stilde.analyze.start/self.downsample_factor)\
-                   * self.downsample_factor
+        if self.upsample_method == "pruned_fft":
+            idx = (
+                idx_red + stilde.analyze.start / self.downsample_factor
+            ) * self.downsample_factor
 
             idx = smear(idx, self.downsample_factor)
 
             # cache transposed  versions of htilde and stilde
-            if not hasattr(self.corr_mem_full, 'transposed'):
-                self.corr_mem_full.transposed = zeros(len(self.corr_mem_full), dtype=self.dtype)
+            if not hasattr(self.corr_mem_full, "transposed"):
+                self.corr_mem_full.transposed = zeros(
+                    len(self.corr_mem_full), dtype=self.dtype
+                )
 
-            if not hasattr(htilde, 'transposed'):
+            if not hasattr(htilde, "transposed"):
                 htilde.transposed = zeros(len(self.corr_mem_full), dtype=self.dtype)
-                htilde.transposed[self.kmin_full:self.kmax_full] = htilde[self.kmin_full:self.kmax_full]
+                htilde.transposed[self.kmin_full : self.kmax_full] = htilde[
+                    self.kmin_full : self.kmax_full
+                ]
                 htilde.transposed = fft_transpose(htilde.transposed)
 
-            if not hasattr(stilde, 'transposed'):
+            if not hasattr(stilde, "transposed"):
                 stilde.transposed = zeros(len(self.corr_mem_full), dtype=self.dtype)
-                stilde.transposed[self.kmin_full:self.kmax_full] = stilde[self.kmin_full:self.kmax_full]
+                stilde.transposed[self.kmin_full : self.kmax_full] = stilde[
+                    self.kmin_full : self.kmax_full
+                ]
                 stilde.transposed = fft_transpose(stilde.transposed)
 
-            correlate(htilde.transposed, stilde.transposed, self.corr_mem_full.transposed)
-            snrv = pruned_c2cifft(self.corr_mem_full.transposed, self.inter_vec, idx, pretransposed=True)
+            correlate(
+                htilde.transposed, stilde.transposed, self.corr_mem_full.transposed
+            )
+            snrv = pruned_c2cifft(
+                self.corr_mem_full.transposed, self.inter_vec, idx, pretransposed=True
+            )
             idx = idx - stilde.analyze.start
-            idx2, snrv = events.threshold(Array(snrv, copy=False), self.snr_threshold / norm)
+            idx2, snrv = events.threshold(
+                Array(snrv, copy=False), self.snr_threshold / norm
+            )
 
             if len(idx2) > 0:
-                correlate(htilde[self.kmax_red:self.kmax_full],
-                          stilde[self.kmax_red:self.kmax_full],
-                          self.corr_mem_full[self.kmax_red:self.kmax_full])
+                correlate(
+                    htilde[self.kmax_red : self.kmax_full],
+                    stilde[self.kmax_red : self.kmax_full],
+                    self.corr_mem_full[self.kmax_red : self.kmax_full],
+                )
                 idx, snrv = events.cluster_reduce(idx[idx2], snrv, window)
             else:
                 idx, snrv = [], []
 
             logger.info("%d points at full rate and clustering", len(idx))
             return self.snr_mem, norm, self.corr_mem_full, idx, snrv
-        else:
-            raise ValueError("Invalid upsample method")
+        raise ValueError("Invalid upsample method")
 
 
-def compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
-                                                      hpnorm=None, hcnorm=None,
-                                                      out=None, thresh=0,
-                                                      analyse_slice=None):
+def compute_max_snr_over_sky_loc_stat(
+    hplus,
+    hcross,
+    hphccorr,
+    hpnorm=None,
+    hcnorm=None,
+    out=None,
+    thresh=0,
+    analyse_slice=None,
+):
     """
     Matched filter maximised over polarization and orbital phase.
 
@@ -484,7 +573,7 @@ def compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
     in this statistic before using it.
 
     Parameters
-    -----------
+    ----------
     hplus : TimeSeries
         This is the IFFTed complex SNR time series of (h+, data). If not
         normalized, supply the normalization factor so this can be done!
@@ -512,9 +601,10 @@ def compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
         If given, use this array to store the output.
 
     Returns
-    --------
+    -------
     det_stat : TimeSeries
         The SNR maximized over sky location
+
     """
     # NOTE: Not much optimization has been done here! This may need to be
     # Cythonized.
@@ -522,37 +612,35 @@ def compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
     if out is None:
         out = zeros(len(hplus))
         out.non_zero_locs = numpy.array([], dtype=out.dtype)
+    elif not hasattr(out, "non_zero_locs"):
+        # Doing this every time is not a zero-cost operation
+        out.data[:] = 0
+        out.non_zero_locs = numpy.array([], dtype=out.dtype)
     else:
-        if not hasattr(out, 'non_zero_locs'):
-            # Doing this every time is not a zero-cost operation
-            out.data[:] = 0
-            out.non_zero_locs = numpy.array([], dtype=out.dtype)
-        else:
-            # Only set non zero locations to zero
-            out.data[out.non_zero_locs] = 0
-
+        # Only set non zero locations to zero
+        out.data[out.non_zero_locs] = 0
 
     # If threshold is given we can limit the points at which to compute the
     # full statistic
     if thresh:
         # This is the statistic that always overestimates the SNR...
         # It allows some unphysical freedom that the full statistic does not
-        idx_p, _ = events.threshold_only(hplus[analyse_slice],
-                                                    thresh / (2**0.5 * hpnorm))
-        idx_c, _ = events.threshold_only(hcross[analyse_slice],
-                                                    thresh / (2**0.5 * hcnorm))
+        idx_p, _ = events.threshold_only(
+            hplus[analyse_slice], thresh / (2**0.5 * hpnorm)
+        )
+        idx_c, _ = events.threshold_only(
+            hcross[analyse_slice], thresh / (2**0.5 * hcnorm)
+        )
         idx_p = idx_p + analyse_slice.start
         idx_c = idx_c + analyse_slice.start
         hp_red = hplus[idx_p] * hpnorm
         hc_red = hcross[idx_p] * hcnorm
-        stat_p = hp_red.real**2 + hp_red.imag**2 + \
-                     hc_red.real**2 + hc_red.imag**2
-        locs_p = idx_p[stat_p > (thresh*thresh)]
+        stat_p = hp_red.real**2 + hp_red.imag**2 + hc_red.real**2 + hc_red.imag**2
+        locs_p = idx_p[stat_p > (thresh * thresh)]
         hp_red = hplus[idx_c] * hpnorm
         hc_red = hcross[idx_c] * hcnorm
-        stat_c = hp_red.real**2 + hp_red.imag**2 + \
-                     hc_red.real**2 + hc_red.imag**2
-        locs_c = idx_c[stat_c > (thresh*thresh)]
+        stat_c = hp_red.real**2 + hp_red.imag**2 + hc_red.real**2 + hc_red.imag**2
+        locs_c = idx_c[stat_c > (thresh * thresh)]
         locs = numpy.unique(numpy.concatenate((locs_p, locs_c)))
 
         hplus = hplus[locs]
@@ -561,18 +649,16 @@ def compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
     hplus = hplus * hpnorm
     hcross = hcross * hcnorm
 
-
     # Calculate and sanity check the denominator
-    denom = 1 - hphccorr*hphccorr
+    denom = 1 - hphccorr * hphccorr
     if denom < 0:
         if hphccorr > 1:
-            err_msg = "Overlap between hp and hc is given as %f. " %(hphccorr)
+            err_msg = f"Overlap between hp and hc is given as {hphccorr:f}. "
             err_msg += "How can an overlap be bigger than 1?"
             raise ValueError(err_msg)
-        else:
-            err_msg = "There really is no way to raise this error!?! "
-            err_msg += "If you're seeing this, it is bad."
-            raise ValueError(err_msg)
+        err_msg = "There really is no way to raise this error!?! "
+        err_msg += "If you're seeing this, it is bad."
+        raise ValueError(err_msg)
     if denom == 0:
         # This case, of hphccorr==1, makes the statistic degenerate
         # This case should not physically be possible luckily.
@@ -581,18 +667,25 @@ def compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
         err_msg += "so why are you seeing this?"
         raise ValueError(err_msg)
 
-    assert(len(hplus) == len(hcross))
+    assert len(hplus) == len(hcross)
 
     # Now the stuff where comp. cost may be a problem
-    hplus_magsq = numpy.real(hplus) * numpy.real(hplus) + \
-                       numpy.imag(hplus) * numpy.imag(hplus)
-    hcross_magsq = numpy.real(hcross) * numpy.real(hcross) + \
-                       numpy.imag(hcross) * numpy.imag(hcross)
-    rho_pluscross = numpy.real(hplus) * numpy.real(hcross) + numpy.imag(hplus)*numpy.imag(hcross)
+    hplus_magsq = numpy.real(hplus) * numpy.real(hplus) + numpy.imag(
+        hplus
+    ) * numpy.imag(hplus)
+    hcross_magsq = numpy.real(hcross) * numpy.real(hcross) + numpy.imag(
+        hcross
+    ) * numpy.imag(hcross)
+    rho_pluscross = numpy.real(hplus) * numpy.real(hcross) + numpy.imag(
+        hplus
+    ) * numpy.imag(hcross)
 
-    sqroot = (hplus_magsq - hcross_magsq)**2
-    sqroot += 4 * (hphccorr * hplus_magsq - rho_pluscross) * \
-                  (hphccorr * hcross_magsq - rho_pluscross)
+    sqroot = (hplus_magsq - hcross_magsq) ** 2
+    sqroot += (
+        4
+        * (hphccorr * hplus_magsq - rho_pluscross)
+        * (hphccorr * hcross_magsq - rho_pluscross)
+    )
     # Sometimes this can be less than 0 due to numeric imprecision, catch this.
     if (sqroot < 0).any():
         indices = numpy.arange(len(sqroot))[sqroot < 0]
@@ -602,8 +695,11 @@ def compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
             raise ValueError(err_msg)
         sqroot[indices] = 0
     sqroot = numpy.sqrt(sqroot)
-    det_stat_sq = 0.5 * (hplus_magsq + hcross_magsq - \
-                         2 * rho_pluscross*hphccorr + sqroot) / denom
+    det_stat_sq = (
+        0.5
+        * (hplus_magsq + hcross_magsq - 2 * rho_pluscross * hphccorr + sqroot)
+        / denom
+    )
 
     det_stat = numpy.sqrt(det_stat_sq)
 
@@ -611,12 +707,14 @@ def compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
         out.data[locs] = det_stat
         out.non_zero_locs = locs
         return out
-    else:
-        return Array(det_stat, copy=False)
+    return Array(det_stat, copy=False)
 
-def compute_u_val_for_sky_loc_stat(hplus, hcross, hphccorr,
-                                 hpnorm=None, hcnorm=None, indices=None):
-    """The max-over-sky location detection statistic maximizes over a phase,
+
+def compute_u_val_for_sky_loc_stat(
+    hplus, hcross, hphccorr, hpnorm=None, hcnorm=None, indices=None
+):
+    """
+    The max-over-sky location detection statistic maximizes over a phase,
     an amplitude and the ratio of F+ and Fx, encoded in a variable called u.
     Here we return the value of u for the given indices.
     """
@@ -631,42 +729,52 @@ def compute_u_val_for_sky_loc_stat(hplus, hcross, hphccorr,
 
     # Sanity checking in func. above should already have identified any points
     # which are bad, and should be used to construct indices for input here
-    hplus_magsq = numpy.real(hplus) * numpy.real(hplus) + \
-                       numpy.imag(hplus) * numpy.imag(hplus)
-    hcross_magsq = numpy.real(hcross) * numpy.real(hcross) + \
-                       numpy.imag(hcross) * numpy.imag(hcross)
-    rho_pluscross = numpy.real(hplus) * numpy.real(hcross) + \
-                       numpy.imag(hplus)*numpy.imag(hcross)
+    hplus_magsq = numpy.real(hplus) * numpy.real(hplus) + numpy.imag(
+        hplus
+    ) * numpy.imag(hplus)
+    hcross_magsq = numpy.real(hcross) * numpy.real(hcross) + numpy.imag(
+        hcross
+    ) * numpy.imag(hcross)
+    rho_pluscross = numpy.real(hplus) * numpy.real(hcross) + numpy.imag(
+        hplus
+    ) * numpy.imag(hcross)
 
     a = hphccorr * hplus_magsq - rho_pluscross
     b = hplus_magsq - hcross_magsq
     c = rho_pluscross - hphccorr * hcross_magsq
 
-    sq_root = b*b - 4*a*c
+    sq_root = b * b - 4 * a * c
     sq_root = sq_root**0.5
     sq_root = -sq_root
     # Catch the a->0 case
-    bad_lgc = (a == 0)
+    bad_lgc = a == 0
     dbl_bad_lgc = numpy.logical_and(c == 0, b == 0)
     dbl_bad_lgc = numpy.logical_and(bad_lgc, dbl_bad_lgc)
     # Initialize u
-    u = sq_root * 0.
+    u = sq_root * 0.0
     # In this case u is completely degenerate, so set it to 1
-    u[dbl_bad_lgc] = 1.
+    u[dbl_bad_lgc] = 1.0
     # If a->0 avoid overflow by just setting to a large value
-    u[bad_lgc & ~dbl_bad_lgc] = 1E17
+    u[bad_lgc & ~dbl_bad_lgc] = 1e17
     # Otherwise normal statistic
-    u[~bad_lgc] = (-b[~bad_lgc] + sq_root[~bad_lgc]) / (2*a[~bad_lgc])
+    u[~bad_lgc] = (-b[~bad_lgc] + sq_root[~bad_lgc]) / (2 * a[~bad_lgc])
 
     snr_cplx = hplus * u + hcross
     coa_phase = numpy.angle(snr_cplx)
 
     return u, coa_phase
 
-def compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
-                                               hpnorm=None, hcnorm=None,
-                                               out=None, thresh=0,
-                                               analyse_slice=None):
+
+def compute_max_snr_over_sky_loc_stat_no_phase(
+    hplus,
+    hcross,
+    hphccorr,
+    hpnorm=None,
+    hcnorm=None,
+    out=None,
+    thresh=0,
+    analyse_slice=None,
+):
     """
     Matched filter maximised over polarization phase.
 
@@ -680,7 +788,7 @@ def compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
     collapses to the normal statistic (at twice the computational cost!)
 
     Parameters
-    -----------
+    ----------
     hplus : TimeSeries
         This is the IFFTed complex SNR time series of (h+, data). If not
         normalized, supply the normalization factor so this can be done!
@@ -708,9 +816,10 @@ def compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
         If given, use this array to store the output.
 
     Returns
-    --------
+    -------
     det_stat : TimeSeries
         The SNR maximized over sky location
+
     """
     # NOTE: Not much optimization has been done here! This may need to be
     # Cythonized.
@@ -718,14 +827,13 @@ def compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
     if out is None:
         out = zeros(len(hplus))
         out.non_zero_locs = numpy.array([], dtype=out.dtype)
+    elif not hasattr(out, "non_zero_locs"):
+        # Doing this every time is not a zero-cost operation
+        out.data[:] = 0
+        out.non_zero_locs = numpy.array([], dtype=out.dtype)
     else:
-        if not hasattr(out, 'non_zero_locs'):
-            # Doing this every time is not a zero-cost operation
-            out.data[:] = 0
-            out.non_zero_locs = numpy.array([], dtype=out.dtype)
-        else:
-            # Only set non zero locations to zero
-            out.data[out.non_zero_locs] = 0
+        # Only set non zero locations to zero
+        out.data[out.non_zero_locs] = 0
 
     # If threshold is given we can limit the points at which to compute the
     # full statistic
@@ -736,22 +844,22 @@ def compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
         # For now this is copied from the max-over-phase statistic. One could
         # probably make this faster by removing the imaginary components of
         # the matched filter, as these are not used here.
-        idx_p, _ = events.threshold_only(hplus[analyse_slice],
-                                                    thresh / (2**0.5 * hpnorm))
-        idx_c, _ = events.threshold_only(hcross[analyse_slice],
-                                                    thresh / (2**0.5 * hcnorm))
+        idx_p, _ = events.threshold_only(
+            hplus[analyse_slice], thresh / (2**0.5 * hpnorm)
+        )
+        idx_c, _ = events.threshold_only(
+            hcross[analyse_slice], thresh / (2**0.5 * hcnorm)
+        )
         idx_p = idx_p + analyse_slice.start
         idx_c = idx_c + analyse_slice.start
         hp_red = hplus[idx_p] * hpnorm
         hc_red = hcross[idx_p] * hcnorm
-        stat_p = hp_red.real**2 + hp_red.imag**2 + \
-                     hc_red.real**2 + hc_red.imag**2
-        locs_p = idx_p[stat_p > (thresh*thresh)]
+        stat_p = hp_red.real**2 + hp_red.imag**2 + hc_red.real**2 + hc_red.imag**2
+        locs_p = idx_p[stat_p > (thresh * thresh)]
         hp_red = hplus[idx_c] * hpnorm
         hc_red = hcross[idx_c] * hcnorm
-        stat_c = hp_red.real**2 + hp_red.imag**2 + \
-                     hc_red.real**2 + hc_red.imag**2
-        locs_c = idx_c[stat_c > (thresh*thresh)]
+        stat_c = hp_red.real**2 + hp_red.imag**2 + hc_red.real**2 + hc_red.imag**2
+        locs_c = idx_c[stat_c > (thresh * thresh)]
         locs = numpy.unique(numpy.concatenate((locs_p, locs_c)))
 
         hplus = hplus[locs]
@@ -760,18 +868,16 @@ def compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
     hplus = hplus * hpnorm
     hcross = hcross * hcnorm
 
-
     # Calculate and sanity check the denominator
-    denom = 1 - hphccorr*hphccorr
+    denom = 1 - hphccorr * hphccorr
     if denom < 0:
         if hphccorr > 1:
-            err_msg = "Overlap between hp and hc is given as %f. " %(hphccorr)
+            err_msg = f"Overlap between hp and hc is given as {hphccorr:f}. "
             err_msg += "How can an overlap be bigger than 1?"
             raise ValueError(err_msg)
-        else:
-            err_msg = "There really is no way to raise this error!?! "
-            err_msg += "If you're seeing this, it is bad."
-            raise ValueError(err_msg)
+        err_msg = "There really is no way to raise this error!?! "
+        err_msg += "If you're seeing this, it is bad."
+        raise ValueError(err_msg)
     if denom == 0:
         # This case, of hphccorr==1, makes the statistic degenerate
         # This case should not physically be possible luckily.
@@ -780,14 +886,14 @@ def compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
         err_msg += "so why are you seeing this?"
         raise ValueError(err_msg)
 
-    assert(len(hplus) == len(hcross))
+    assert len(hplus) == len(hcross)
 
     # Now the stuff where comp. cost may be a problem
     hplus_magsq = numpy.real(hplus) * numpy.real(hplus)
     hcross_magsq = numpy.real(hcross) * numpy.real(hcross)
     rho_pluscross = numpy.real(hplus) * numpy.real(hcross)
 
-    det_stat_sq = (hplus_magsq + hcross_magsq - 2 * rho_pluscross*hphccorr)
+    det_stat_sq = hplus_magsq + hcross_magsq - 2 * rho_pluscross * hphccorr
 
     det_stat = numpy.sqrt(det_stat_sq / denom)
 
@@ -795,12 +901,14 @@ def compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
         out.data[locs] = det_stat
         out.non_zero_locs = locs
         return out
-    else:
-        return Array(det_stat, copy=False)
+    return Array(det_stat, copy=False)
 
-def compute_u_val_for_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
-                                 hpnorm=None , hcnorm=None, indices=None):
-    """The max-over-sky location (no phase) detection statistic maximizes over
+
+def compute_u_val_for_sky_loc_stat_no_phase(
+    hplus, hcross, hphccorr, hpnorm=None, hcnorm=None, indices=None
+):
+    """
+    The max-over-sky location (no phase) detection statistic maximizes over
     an amplitude and the ratio of F+ and Fx, encoded in a variable called u.
     Here we return the value of u for the given indices.
 
@@ -815,27 +923,38 @@ def compute_u_val_for_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
     if hcnorm is not None:
         hcross = hcross * hcnorm
 
-    rhoplusre=numpy.real(hplus)
-    rhocrossre=numpy.real(hcross)
-    overlap=numpy.real(hphccorr)
+    rhoplusre = numpy.real(hplus)
+    rhocrossre = numpy.real(hcross)
+    overlap = numpy.real(hphccorr)
 
-    denom = (-rhocrossre+overlap*rhoplusre)
+    denom = -rhocrossre + overlap * rhoplusre
     # Initialize tan_kappa array
-    u_val = denom * 0.
+    u_val = denom * 0.0
     # Catch the denominator -> 0 case
-    numpy.putmask(u_val, denom == 0, 1E17)
+    numpy.putmask(u_val, denom == 0, 1e17)
     # Otherwise do normal statistic
-    numpy.putmask(u_val, denom != 0, (-rhoplusre+overlap*rhocrossre)/(-rhocrossre+overlap*rhoplusre))
+    numpy.putmask(
+        u_val,
+        denom != 0,
+        (-rhoplusre + overlap * rhocrossre) / (-rhocrossre + overlap * rhoplusre),
+    )
     coa_phase = numpy.zeros(len(indices), dtype=numpy.float32)
 
     return u_val, coa_phase
 
 
-class MatchedFilterSkyMaxControl(object):
+class MatchedFilterSkyMaxControl:
     # FIXME: This seems much more simplistic than the aligned-spin class.
     #        E.g. no correlators. Is this worth updating?
-    def __init__(self, low_frequency_cutoff, high_frequency_cutoff,
-                snr_threshold, tlen, delta_f, dtype):
+    def __init__(
+        self,
+        low_frequency_cutoff,
+        high_frequency_cutoff,
+        snr_threshold,
+        tlen,
+        delta_f,
+        dtype,
+    ):
         """
         Create a matched filter engine.
 
@@ -849,6 +968,7 @@ class MatchedFilterSkyMaxControl(object):
             to the nyquist frequency.
         snr_threshold : float
             The minimum snr to return when filtering
+
         """
         self.tlen = tlen
         self.delta_f = delta_f
@@ -857,8 +977,7 @@ class MatchedFilterSkyMaxControl(object):
         self.flow = low_frequency_cutoff
         self.fhigh = high_frequency_cutoff
 
-        self.matched_filter_and_cluster = \
-                                    self.full_matched_filter_and_cluster
+        self.matched_filter_and_cluster = self.full_matched_filter_and_cluster
         self.snr_plus_mem = zeros(self.tlen, dtype=self.dtype)
         self.corr_plus_mem = zeros(self.tlen, dtype=self.dtype)
         self.snr_cross_mem = zeros(self.tlen, dtype=self.dtype)
@@ -869,9 +988,9 @@ class MatchedFilterSkyMaxControl(object):
         self.cached_hplus_hcross_hcross = None
         self.cached_hplus_hcross_psd = None
 
-
-    def full_matched_filter_and_cluster(self, hplus, hcross, hplus_norm,
-                                        hcross_norm, psd, stilde, window):
+    def full_matched_filter_and_cluster(
+        self, hplus, hcross, hplus_norm, hcross_norm, psd, stilde, window
+    ):
         """
         Return the complex snr and normalization.
 
@@ -898,38 +1017,47 @@ class MatchedFilterSkyMaxControl(object):
             List of indices of the triggers.
         snrv : Array
             The snr values at the trigger locations.
+
         """
+        snr_plus, corr_plus, norm_plus = matched_filter_core(
+            hplus,
+            stilde,
+            h_norm=hplus_norm,
+            low_frequency_cutoff=self.flow,
+            high_frequency_cutoff=self.fhigh,
+            out=self.snr_plus_mem,
+            corr_out=self.corr_plus_mem,
+        )
 
-        I_plus, Iplus_corr, Iplus_norm = matched_filter_core(hplus, stilde,
-                                          h_norm=hplus_norm,
-                                          low_frequency_cutoff=self.flow,
-                                          high_frequency_cutoff=self.fhigh,
-                                          out=self.snr_plus_mem,
-                                          corr_out=self.corr_plus_mem)
-
-
-        I_cross, Icross_corr, Icross_norm = matched_filter_core(hcross,
-                                          stilde, h_norm=hcross_norm,
-                                          low_frequency_cutoff=self.flow,
-                                          high_frequency_cutoff=self.fhigh,
-                                          out=self.snr_cross_mem,
-                                          corr_out=self.corr_cross_mem)
+        snr_cross, corr_cross, norm_cross = matched_filter_core(
+            hcross,
+            stilde,
+            h_norm=hcross_norm,
+            low_frequency_cutoff=self.flow,
+            high_frequency_cutoff=self.fhigh,
+            out=self.snr_cross_mem,
+            corr_out=self.corr_cross_mem,
+        )
 
         # The information on the complex side of this overlap is important
         # we may want to use this in the future.
-        if not id(hplus) == self.cached_hplus_hcross_hplus:
+        if id(hplus) != self.cached_hplus_hcross_hplus:
             self.cached_hplus_hcross_correlation = None
-        if not id(hcross) == self.cached_hplus_hcross_hcross:
+        if id(hcross) != self.cached_hplus_hcross_hcross:
             self.cached_hplus_hcross_correlation = None
-        if not id(psd) == self.cached_hplus_hcross_psd:
+        if id(psd) != self.cached_hplus_hcross_psd:
             self.cached_hplus_hcross_correlation = None
         if self.cached_hplus_hcross_correlation is None:
-            hplus_cross_corr = overlap_cplx(hplus, hcross, psd=psd,
-                                           low_frequency_cutoff=self.flow,
-                                           high_frequency_cutoff=self.fhigh,
-                                           normalized=False)
+            hplus_cross_corr = overlap_cplx(
+                hplus,
+                hcross,
+                psd=psd,
+                low_frequency_cutoff=self.flow,
+                high_frequency_cutoff=self.fhigh,
+                normalized=False,
+            )
             hplus_cross_corr = numpy.real(hplus_cross_corr)
-            hplus_cross_corr = hplus_cross_corr / (hcross_norm*hplus_norm)**0.5
+            hplus_cross_corr = hplus_cross_corr / (hcross_norm * hplus_norm) ** 0.5
             self.cached_hplus_hcross_correlation = hplus_cross_corr
             self.cached_hplus_hcross_hplus = id(hplus)
             self.cached_hplus_hcross_hcross = id(hcross)
@@ -937,63 +1065,77 @@ class MatchedFilterSkyMaxControl(object):
         else:
             hplus_cross_corr = self.cached_hplus_hcross_correlation
 
-        snr = self._maximized_snr(I_plus,I_cross,
-                                  hplus_cross_corr,
-                                  hpnorm=Iplus_norm,
-                                  hcnorm=Icross_norm,
-                                  out=self.snr_mem,
-                                  thresh=self.snr_threshold,
-                                  analyse_slice=stilde.analyze)
+        snr = self._maximized_snr(
+            snr_plus,
+            snr_cross,
+            hplus_cross_corr,
+            hpnorm=norm_plus,
+            hcnorm=norm_cross,
+            out=self.snr_mem,
+            thresh=self.snr_threshold,
+            analyse_slice=stilde.analyze,
+        )
         # FIXME: This should live further down
         # Convert output to pycbc TimeSeries
         delta_t = 1.0 / (self.tlen * stilde.delta_f)
 
-        snr = TimeSeries(snr, epoch=stilde.start_time, delta_t=delta_t,
-                         copy=False)
+        snr = TimeSeries(snr, epoch=stilde.start_time, delta_t=delta_t, copy=False)
 
-        idx, snrv = events.threshold_real_numpy(snr[stilde.analyze],
-                                                self.snr_threshold)
+        idx, snrv = events.threshold_real_numpy(snr[stilde.analyze], self.snr_threshold)
 
         if len(idx) == 0:
             return [], 0, 0, [], [], [], [], 0, 0, 0
         logger.info("%d points above threshold", len(idx))
 
-
         idx, snrv = events.cluster_reduce(idx, snrv, window)
         logger.info("%d clustered points", len(idx))
         # erased self.
-        u_vals, coa_phase = self._maximized_extrinsic_params\
-            (I_plus.data, I_cross.data, hplus_cross_corr,
-             indices=idx+stilde.analyze.start, hpnorm=Iplus_norm,
-             hcnorm=Icross_norm)
+        u_vals, coa_phase = self._maximized_extrinsic_params(
+            snr_plus.data,
+            snr_cross.data,
+            hplus_cross_corr,
+            indices=idx + stilde.analyze.start,
+            hpnorm=norm_plus,
+            hcnorm=norm_cross,
+        )
 
-
-
-        return snr, Iplus_corr, Icross_corr, idx, snrv, u_vals, coa_phase,\
-                                      hplus_cross_corr, Iplus_norm, Icross_norm
+        return (
+            snr,
+            corr_plus,
+            corr_cross,
+            idx,
+            snrv,
+            u_vals,
+            coa_phase,
+            hplus_cross_corr,
+            norm_plus,
+            norm_cross,
+        )
 
     def _maximized_snr(self, hplus, hcross, hphccorr, **kwargs):
-        return compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr,
-                                                 **kwargs)
+        return compute_max_snr_over_sky_loc_stat(hplus, hcross, hphccorr, **kwargs)
 
     def _maximized_extrinsic_params(self, hplus, hcross, hphccorr, **kwargs):
-        return compute_u_val_for_sky_loc_stat(hplus, hcross, hphccorr,
-                                              **kwargs)
+        return compute_u_val_for_sky_loc_stat(hplus, hcross, hphccorr, **kwargs)
 
 
 class MatchedFilterSkyMaxControlNoPhase(MatchedFilterSkyMaxControl):
     # Basically the same as normal SkyMaxControl, except we use a slight
     # variation in the internal SNR functions.
     def _maximized_snr(self, hplus, hcross, hphccorr, **kwargs):
-        return compute_max_snr_over_sky_loc_stat_no_phase(hplus, hcross,
-                                                          hphccorr, **kwargs)
+        return compute_max_snr_over_sky_loc_stat_no_phase(
+            hplus, hcross, hphccorr, **kwargs
+        )
 
     def _maximized_extrinsic_params(self, hplus, hcross, hphccorr, **kwargs):
-        return compute_u_val_for_sky_loc_stat_no_phase(hplus, hcross, hphccorr,
-                                                       **kwargs)
+        return compute_u_val_for_sky_loc_stat_no_phase(
+            hplus, hcross, hphccorr, **kwargs
+        )
+
 
 def make_frequency_series(vec):
-    """Return a frequency series of the input vector.
+    """
+    Return a frequency series of the input vector.
 
     If the input is a frequency series it is returned, else if the input
     vector is a real time series it is fourier transformed and returned as a
@@ -1007,23 +1149,29 @@ def make_frequency_series(vec):
     -------
     Frequency Series: FrequencySeries
         A frequency domain version of the input vector.
+
     """
     if isinstance(vec, FrequencySeries):
         return vec
     if isinstance(vec, TimeSeries):
-        N = len(vec)
-        n = N // 2 + 1
-        delta_f = 1.0 / N / vec.delta_t
-        vectilde =  FrequencySeries(zeros(n, dtype=complex_same_precision_as(vec)),
-                                    delta_f=delta_f, copy=False)
+        tlen = len(vec)
+        flen = tlen // 2 + 1
+        delta_f = 1.0 / tlen / vec.delta_t
+        vectilde = FrequencySeries(
+            zeros(flen, dtype=complex_same_precision_as(vec)),
+            delta_f=delta_f,
+            copy=False,
+        )
         fft(vec, vectilde)
         return vectilde
-    else:
-        raise TypeError("Can only convert a TimeSeries to a FrequencySeries")
+    raise TypeError("Can only convert a TimeSeries to a FrequencySeries")
 
-def sigmasq_series(htilde, psd=None, low_frequency_cutoff=None,
-            high_frequency_cutoff=None):
-    """Return a cumulative sigmasq frequency series.
+
+def sigmasq_series(
+    htilde, psd=None, low_frequency_cutoff=None, high_frequency_cutoff=None
+):
+    """
+    Return a cumulative sigmasq frequency series.
 
     Return a frequency series containing the accumulated power in the input
     up to that frequency.
@@ -1045,15 +1193,20 @@ def sigmasq_series(htilde, psd=None, low_frequency_cutoff=None,
     -------
     Frequency Series: FrequencySeries
         A frequency series containing the cumulative sigmasq.
+
     """
     htilde = make_frequency_series(htilde)
-    N = (len(htilde)-1) * 2
+    tlen = (len(htilde) - 1) * 2
     norm = 4.0 * htilde.delta_f
-    kmin, kmax = get_cutoff_indices(low_frequency_cutoff,
-                                   high_frequency_cutoff, htilde.delta_f, N)
+    kmin, kmax = get_cutoff_indices(
+        low_frequency_cutoff, high_frequency_cutoff, htilde.delta_f, tlen
+    )
 
-    sigma_vec = FrequencySeries(zeros(len(htilde), dtype=real_same_precision_as(htilde)),
-                                delta_f = htilde.delta_f, copy=False)
+    sigma_vec = FrequencySeries(
+        zeros(len(htilde), dtype=real_same_precision_as(htilde)),
+        delta_f=htilde.delta_f,
+        copy=False,
+    )
 
     mag = htilde.squared_norm()
 
@@ -1062,12 +1215,12 @@ def sigmasq_series(htilde, psd=None, low_frequency_cutoff=None,
 
     sigma_vec[kmin:kmax] = mag[kmin:kmax].cumsum()
 
-    return sigma_vec*norm
+    return sigma_vec * norm
 
 
-def sigmasq(htilde, psd = None, low_frequency_cutoff=None,
-            high_frequency_cutoff=None):
-    """Return the loudness of the waveform. This is defined (see Duncan
+def sigmasq(htilde, psd=None, low_frequency_cutoff=None, high_frequency_cutoff=None):
+    """
+    Return the loudness of the waveform. This is defined (see Duncan
     Brown's thesis) as the unnormalized matched-filter of the input waveform,
     htilde, with itself. This quantity is usually referred to as (sigma)^2
     and is then used to normalize matched-filters with the data.
@@ -1086,30 +1239,30 @@ def sigmasq(htilde, psd = None, low_frequency_cutoff=None,
     Returns
     -------
     sigmasq: float
+
     """
     htilde = make_frequency_series(htilde)
-    N = (len(htilde)-1) * 2
+    tlen = (len(htilde) - 1) * 2
     norm = 4.0 * htilde.delta_f
-    kmin, kmax = get_cutoff_indices(low_frequency_cutoff,
-                                   high_frequency_cutoff, htilde.delta_f, N)
+    kmin, kmax = get_cutoff_indices(
+        low_frequency_cutoff, high_frequency_cutoff, htilde.delta_f, tlen
+    )
     ht = htilde[kmin:kmax]
 
     if psd:
         try:
             numpy.testing.assert_almost_equal(ht.delta_f, psd.delta_f)
         except AssertionError:
-            raise ValueError('Waveform does not have same delta_f as psd')
+            raise ValueError("Waveform does not have same delta_f as psd")
 
-    if psd is None:
-        sq = ht.inner(ht)
-    else:
-        sq = ht.weighted_inner(ht, psd[kmin:kmax])
+    sq = ht.inner(ht) if psd is None else ht.weighted_inner(ht, psd[kmin:kmax])
 
     return sq.real * norm
 
-def sigma(htilde, psd = None, low_frequency_cutoff=None,
-        high_frequency_cutoff=None):
-    """ Return the sigma of the waveform. See sigmasq for more details.
+
+def sigma(htilde, psd=None, low_frequency_cutoff=None, high_frequency_cutoff=None):
+    """
+    Return the sigma of the waveform. See sigmasq for more details.
 
     Parameters
     ----------
@@ -1125,10 +1278,12 @@ def sigma(htilde, psd = None, low_frequency_cutoff=None,
     Returns
     -------
     sigmasq: float
+
     """
     return sqrt(sigmasq(htilde, psd, low_frequency_cutoff, high_frequency_cutoff))
 
-def get_cutoff_indices(flow, fhigh, df, N):
+
+def get_cutoff_indices(flow, fhigh, df, tlen):
     """
     Gets the indices of a frequency series at which to stop an overlap
     calculation.
@@ -1141,7 +1296,7 @@ def get_cutoff_indices(flow, fhigh, df, N):
         The frequency (in Hz) of the upper index.
     df: float
         The frequency step (in Hz) of the frequency series.
-    N: int
+    tlen: int
         The number of points in the **time** series. Can be odd
         or even.
 
@@ -1149,37 +1304,47 @@ def get_cutoff_indices(flow, fhigh, df, N):
     -------
     kmin: int
     kmax: int
+
     """
     if flow:
         kmin = int(flow / df)
         if kmin < 0:
             err_msg = "Start frequency cannot be negative. "
-            err_msg += "Supplied value and kmin {} and {}".format(flow, kmin)
+            err_msg += f"Supplied value and kmin {flow} and {kmin}"
             raise ValueError(err_msg)
     else:
         kmin = 1
     if fhigh:
         kmax = int(fhigh / df)
-        if kmax > int((N + 1)/2.):
-            kmax = int((N + 1)/2.)
+        kmax = min(kmax, int((tlen + 1) / 2.0))
     else:
         # int() truncates towards 0, so this is
         # equivalent to the floor of the float
-        kmax = int((N + 1)/2.)
+        kmax = int((tlen + 1) / 2.0)
 
     if kmax <= kmin:
         err_msg = "Kmax cannot be less than or equal to kmin. "
         err_msg += "Provided values of freqencies (min,max) were "
-        err_msg += "{} and {} ".format(flow, fhigh)
+        err_msg += f"{flow} and {fhigh} "
         err_msg += "corresponding to (kmin, kmax) of "
-        err_msg += "{} and {}.".format(kmin, kmax)
+        err_msg += f"{kmin} and {kmax}."
         raise ValueError(err_msg)
 
-    return kmin,kmax
+    return kmin, kmax
 
-def matched_filter_core(template, data, psd=None, low_frequency_cutoff=None,
-                  high_frequency_cutoff=None, h_norm=None, out=None, corr_out=None):
-    """ Return the complex snr and normalization.
+
+def matched_filter_core(
+    template,
+    data,
+    psd=None,
+    low_frequency_cutoff=None,
+    high_frequency_cutoff=None,
+    h_norm=None,
+    out=None,
+    corr_out=None,
+):
+    """
+    Return the complex snr and normalization.
 
     Return the complex snr, along with its associated normalization of the template,
     matched filtered against the data.
@@ -1216,6 +1381,7 @@ def matched_filter_core(template, data, psd=None, low_frequency_cutoff=None,
         A frequency series containing the correlation vector.
     norm : float
         The normalization of the complex snr.
+
     """
     htilde = make_frequency_series(template)
     stilde = make_frequency_series(data)
@@ -1223,21 +1389,22 @@ def matched_filter_core(template, data, psd=None, low_frequency_cutoff=None,
     if len(htilde) != len(stilde):
         raise ValueError("Length of template and data must match")
 
-    N = (len(stilde)-1) * 2
-    kmin, kmax = get_cutoff_indices(low_frequency_cutoff,
-                                   high_frequency_cutoff, stilde.delta_f, N)
+    tlen = (len(stilde) - 1) * 2
+    kmin, kmax = get_cutoff_indices(
+        low_frequency_cutoff, high_frequency_cutoff, stilde.delta_f, tlen
+    )
 
     if corr_out is not None:
         qtilde = corr_out
     else:
-        qtilde = zeros(N, dtype=complex_same_precision_as(data))
+        qtilde = zeros(tlen, dtype=complex_same_precision_as(data))
 
     if out is None:
-        _q = zeros(N, dtype=complex_same_precision_as(data))
-    elif (len(out) == N) and type(out) is Array and out.kind =='complex':
+        _q = zeros(tlen, dtype=complex_same_precision_as(data))
+    elif (len(out) == tlen) and type(out) is Array and out.kind == "complex":
         _q = out
     else:
-        raise TypeError('Invalid Output Vector: wrong length or dtype')
+        raise TypeError("Invalid Output Vector: wrong length or dtype")
 
     correlate(htilde[kmin:kmax], stilde[kmin:kmax], qtilde[kmin:kmax])
 
@@ -1256,11 +1423,16 @@ def matched_filter_core(template, data, psd=None, low_frequency_cutoff=None,
     if h_norm is None:
         h_norm = sigmasq(htilde, psd, low_frequency_cutoff, high_frequency_cutoff)
 
-    norm = (4.0 * stilde.delta_f) / sqrt( h_norm)
+    norm = (4.0 * stilde.delta_f) / sqrt(h_norm)
 
-    return (TimeSeries(_q, epoch=stilde._epoch, delta_t=stilde.delta_t, copy=False),
-           FrequencySeries(qtilde, epoch=stilde._epoch, delta_f=stilde.delta_f, copy=False),
-           norm)
+    return (
+        TimeSeries(_q, epoch=stilde._epoch, delta_t=stilde.delta_t, copy=False),
+        FrequencySeries(
+            qtilde, epoch=stilde._epoch, delta_f=stilde.delta_f, copy=False
+        ),
+        norm,
+    )
+
 
 def smear(idx, factor):
     """
@@ -1270,28 +1442,35 @@ def smear(idx, factor):
     E.g.: smear([5,7,100],2) = [3,4,5,6,7,8,9,98,99,100,101,102]
 
     Parameters
-    -----------
+    ----------
     idx : numpy.array of ints
         The indexes to be smeared.
     factor : idx
         The factor by which to smear out the input array.
 
     Returns
-    --------
+    -------
     new_idx : numpy.array of ints
         The smeared array of indexes.
+
     """
-
-
     s = [idx]
-    for i in range(factor+1):
-        a = i - factor/2
+    for i in range(factor + 1):
+        a = i - factor / 2
         s += [idx + a]
     return numpy.unique(numpy.concatenate(s))
 
-def matched_filter(template, data, psd=None, low_frequency_cutoff=None,
-                  high_frequency_cutoff=None, sigmasq=None):
-    """ Return the complex snr.
+
+def matched_filter(
+    template,
+    data,
+    psd=None,
+    low_frequency_cutoff=None,
+    high_frequency_cutoff=None,
+    sigmasq=None,
+):
+    """
+    Return the complex snr.
 
     Return the complex snr, along with its associated normalization of the
     template, matched filtered against the data.
@@ -1318,13 +1497,22 @@ def matched_filter(template, data, psd=None, low_frequency_cutoff=None,
     -------
     snr : TimeSeries
         A time series containing the complex snr.
+
     """
-    snr, _, norm = matched_filter_core(template, data, psd=psd,
-            low_frequency_cutoff=low_frequency_cutoff,
-            high_frequency_cutoff=high_frequency_cutoff, h_norm=sigmasq)
+    snr, _, norm = matched_filter_core(
+        template,
+        data,
+        psd=psd,
+        low_frequency_cutoff=low_frequency_cutoff,
+        high_frequency_cutoff=high_frequency_cutoff,
+        h_norm=sigmasq,
+    )
     return snr * norm
 
+
 _snr = None
+
+
 def match(
     vec1,
     vec2,
@@ -1336,7 +1524,8 @@ def match(
     subsample_interpolation=False,
     return_phase=False,
 ):
-    """Return the match between the two TimeSeries or FrequencySeries.
+    """
+    Return the match between the two TimeSeries or FrequencySeries.
 
     Return the match between two waveforms. This is equivalent to the overlap
     maximized over time and phase.
@@ -1380,16 +1569,16 @@ def match(
         The number of samples to shift to get the match.
     phi: float
         Phase to rotate complex waveform to get the match, if desired.
-    """
 
+    """
     htilde = make_frequency_series(vec1)
     stilde = make_frequency_series(vec2)
 
-    N = (len(htilde) - 1) * 2
+    tlen = (len(htilde) - 1) * 2
 
     global _snr
-    if _snr is None or _snr.dtype != htilde.dtype or len(_snr) != N:
-        _snr = zeros(N, dtype=complex_same_precision_as(vec1))
+    if _snr is None or _snr.dtype != htilde.dtype or len(_snr) != tlen:
+        _snr = zeros(tlen, dtype=complex_same_precision_as(vec1))
     snr, _, snr_norm = matched_filter_core(
         htilde,
         stilde,
@@ -1419,12 +1608,19 @@ def match(
         rounded_max_id = int(round(max_id))
         phi = numpy.angle(snr[rounded_max_id])
         return maxsnr * snr_norm / sqrt(v2_norm), max_id, phi
-    else:
-        return maxsnr * snr_norm / sqrt(v2_norm), max_id
+    return maxsnr * snr_norm / sqrt(v2_norm), max_id
 
-def overlap(vec1, vec2, psd=None, low_frequency_cutoff=None,
-          high_frequency_cutoff=None, normalized=True):
-    """ Return the overlap between the two TimeSeries or FrequencySeries.
+
+def overlap(
+    vec1,
+    vec2,
+    psd=None,
+    low_frequency_cutoff=None,
+    high_frequency_cutoff=None,
+    normalized=True,
+):
+    """
+    Return the overlap between the two TimeSeries or FrequencySeries.
 
     Parameters
     ----------
@@ -1444,16 +1640,28 @@ def overlap(vec1, vec2, psd=None, low_frequency_cutoff=None,
     Returns
     -------
     overlap: float
+
     """
+    return overlap_cplx(
+        vec1,
+        vec2,
+        psd=psd,
+        low_frequency_cutoff=low_frequency_cutoff,
+        high_frequency_cutoff=high_frequency_cutoff,
+        normalized=normalized,
+    ).real
 
-    return overlap_cplx(vec1, vec2, psd=psd, \
-            low_frequency_cutoff=low_frequency_cutoff,\
-            high_frequency_cutoff=high_frequency_cutoff,\
-            normalized=normalized).real
 
-def overlap_cplx(vec1, vec2, psd=None, low_frequency_cutoff=None,
-          high_frequency_cutoff=None, normalized=True):
-    """Return the complex overlap between the two TimeSeries or FrequencySeries.
+def overlap_cplx(
+    vec1,
+    vec2,
+    psd=None,
+    low_frequency_cutoff=None,
+    high_frequency_cutoff=None,
+    normalized=True,
+):
+    """
+    Return the complex overlap between the two TimeSeries or FrequencySeries.
 
     Parameters
     ----------
@@ -1473,12 +1681,17 @@ def overlap_cplx(vec1, vec2, psd=None, low_frequency_cutoff=None,
     Returns
     -------
     overlap: complex
+
     """
     htilde = make_frequency_series(vec1)
     stilde = make_frequency_series(vec2)
 
-    kmin, kmax = get_cutoff_indices(low_frequency_cutoff,
-            high_frequency_cutoff, stilde.delta_f, (len(stilde)-1) * 2)
+    kmin, kmax = get_cutoff_indices(
+        low_frequency_cutoff,
+        high_frequency_cutoff,
+        stilde.delta_f,
+        (len(stilde) - 1) * 2,
+    )
 
     if psd:
         inner = (htilde[kmin:kmax]).weighted_inner(stilde[kmin:kmax], psd[kmin:kmax])
@@ -1486,18 +1699,28 @@ def overlap_cplx(vec1, vec2, psd=None, low_frequency_cutoff=None,
         inner = (htilde[kmin:kmax]).inner(stilde[kmin:kmax])
 
     if normalized:
-        sig1 = sigma(vec1, psd=psd, low_frequency_cutoff=low_frequency_cutoff,
-                     high_frequency_cutoff=high_frequency_cutoff)
-        sig2 = sigma(vec2, psd=psd, low_frequency_cutoff=low_frequency_cutoff,
-                     high_frequency_cutoff=high_frequency_cutoff)
+        sig1 = sigma(
+            vec1,
+            psd=psd,
+            low_frequency_cutoff=low_frequency_cutoff,
+            high_frequency_cutoff=high_frequency_cutoff,
+        )
+        sig2 = sigma(
+            vec2,
+            psd=psd,
+            low_frequency_cutoff=low_frequency_cutoff,
+            high_frequency_cutoff=high_frequency_cutoff,
+        )
         norm = 1 / sig1 / sig2
     else:
         norm = 1
 
     return 4 * htilde.delta_f * inner * norm
 
+
 def quadratic_interpolate_peak(left, middle, right):
-    """ Interpolate the peak and offset using a quadratic approximation
+    """
+    Interpolate the peak and offset using a quadratic approximation
 
     Parameters
     ----------
@@ -1514,22 +1737,29 @@ def quadratic_interpolate_peak(left, middle, right):
         Array of bins offsets, each in the range [-1/2, 1/2]
     peak_values : numpy array
         Array of the estimated peak values at the interpolated offset
+
     """
-    bin_offset = 1.0/2.0 * (left - right) / (left - 2 * middle + right)
+    bin_offset = 1.0 / 2.0 * (left - right) / (left - 2 * middle + right)
     peak_value = middle - 0.25 * (left - right) * bin_offset
     return bin_offset, peak_value
 
 
-class LiveBatchMatchedFilter(object):
-
+class LiveBatchMatchedFilter:
     """Calculate SNR and signal consistency tests in a batched progression"""
 
-    def __init__(self, templates, snr_threshold, chisq_bins, sg_chisq,
-                 maxelements=2**27,
-                 snr_abort_threshold=None,
-                 newsnr_threshold=None,
-                 max_triggers_in_batch=None):
-        """Create a batched matchedfilter instance
+    def __init__(
+        self,
+        templates,
+        snr_threshold,
+        chisq_bins,
+        sg_chisq,
+        maxelements=2**27,
+        snr_abort_threshold=None,
+        newsnr_threshold=None,
+        max_triggers_in_batch=None,
+    ):
+        """
+        Create a batched matchedfilter instance
 
         Parameters
         ----------
@@ -1553,6 +1783,7 @@ class LiveBatchMatchedFilter(object):
             Record X number of the loudest triggers by SNR in each MPI
             process. Signal consistency values will also only be calculated
             for these triggers.
+
         """
         self.snr_threshold = snr_threshold
         self.snr_abort_threshold = snr_abort_threshold
@@ -1560,6 +1791,7 @@ class LiveBatchMatchedFilter(object):
         self.max_triggers_in_batch = max_triggers_in_batch
 
         from pycbc import vetoes
+
         self.power_chisq = vetoes.SingleDetPowerChisq(chisq_bins, None)
         self.sg_chisq = sg_chisq
 
@@ -1576,7 +1808,9 @@ class LiveBatchMatchedFilter(object):
 
         chunks = numpy.array([])
         num = 0
-        for count, grab in zip(counts, grabs):
+        # counts is per unique duration and grabs per unique sample length, so
+        # these need not be the same length
+        for count, grab in zip(counts, grabs, strict=False):
             chunks = numpy.append(chunks, numpy.arange(num, count + num, grab))
             chunks = numpy.append(chunks, [count + num])
             num += count
@@ -1593,8 +1827,8 @@ class LiveBatchMatchedFilter(object):
         samples = self.chunk_tsamples * self.chunks
 
         # Create workspace memory for correlate and snr
-        mem_ids = [(a, b) for a, b in zip(chunk_durations, self.chunks)]
-        mem_types = set(zip(mem_ids, samples))
+        mem_ids = [(a, b) for a, b in zip(chunk_durations, self.chunks, strict=True)]
+        mem_types = set(zip(mem_ids, samples, strict=True))
 
         # Groups are processed strictly one at a time, so we use one pair
         # of memory buffers for both, sized for the largest and using views
@@ -1607,9 +1841,12 @@ class LiveBatchMatchedFilter(object):
             dur, count = i
             self.out_mem[i] = self._out_pool[0:int(size)]
             self.cout_mem[i] = self._cout_pool[0:int(size)]
-            self.ifts[i] = IFFT(self.cout_mem[i], self.out_mem[i],
-                                nbatch=count,
-                                size=len(self.cout_mem[i]) // count)
+            self.ifts[i] = IFFT(
+                self.cout_mem[i],
+                self.out_mem[i],
+                nbatch=count,
+                size=len(self.cout_mem[i]) // count,
+            )
 
         # Split the templates into their processing groups
         for dur, count in mem_ids:
@@ -1630,7 +1867,9 @@ class LiveBatchMatchedFilter(object):
                 htilde.cout = self.cout_mem[mid][s:e]
                 s += psize
                 e += psize
-            self.corr.append(BatchCorrelator(tgroup, [t.cout for t in tgroup], len(tgroup[0])))
+            self.corr.append(
+                BatchCorrelator(tgroup, [t.cout for t in tgroup], len(tgroup[0]))
+            )
 
     def set_data(self, data):
         """Set the data reader object to use"""
@@ -1655,49 +1894,51 @@ class LiveBatchMatchedFilter(object):
         veto_info = []
         while 1:
             result, veto = self._process_batch()
-            if result is False: return False
-            if result is None: break
+            if result is False:
+                return False
+            if result is None:
+                break
             results.append(result)
             veto_info += veto
 
         result = self.combine_results(results)
 
         if self.max_triggers_in_batch:
-            sort = result['snr'].argsort()[::-1][:self.max_triggers_in_batch]
+            sort = result["snr"].argsort()[::-1][: self.max_triggers_in_batch]
             for key in result:
                 result[key] = result[key][sort]
 
             tmp = veto_info
             veto_info = [tmp[i] for i in sort]
 
-        result = self._process_vetoes(result, veto_info)
-        return result
+        return self._process_vetoes(result, veto_info)
 
     def _process_vetoes(self, results, veto_info):
         """Calculate signal based vetoes"""
         chisq = numpy.array(numpy.zeros(len(veto_info)), numpy.float32, ndmin=1)
         dof = numpy.array(numpy.zeros(len(veto_info)), numpy.uint32, ndmin=1)
-        sg_chisq = numpy.array(numpy.zeros(len(veto_info)), numpy.float32,
-                               ndmin=1)
-        results['chisq'] = chisq
-        results['chisq_dof'] = dof
-        results['sg_chisq'] = sg_chisq
+        sg_chisq = numpy.array(numpy.zeros(len(veto_info)), numpy.float32, ndmin=1)
+        results["chisq"] = chisq
+        results["chisq_dof"] = dof
+        results["sg_chisq"] = sg_chisq
 
         keep = []
         for i, (snrv, norm, l, htilde, stilde) in enumerate(veto_info):
             correlate(htilde, stilde, htilde.cout)
-            c, d = self.power_chisq.values(htilde.cout, snrv,
-                                           norm, stilde.psd, [l], htilde)
+            c, d = self.power_chisq.values(
+                htilde.cout, snrv, norm, stilde.psd, [l], htilde
+            )
             chisq[i] = c[0] / d[0]
             dof[i] = d[0]
 
-            sgv = self.sg_chisq.values(stilde, htilde, stilde.psd,
-                                       snrv, norm, c, d, [l])
+            sgv = self.sg_chisq.values(
+                stilde, htilde, stilde.psd, snrv, norm, c, d, [l]
+            )
             if sgv is not None:
                 sg_chisq[i] = sgv[0]
 
             if self.newsnr_threshold:
-                newsnr = ranking.newsnr(results['snr'][i], chisq[i])
+                newsnr = ranking.newsnr(results["snr"][i], chisq[i])
                 if newsnr >= self.newsnr_threshold:
                     keep.append(i)
 
@@ -1724,7 +1965,11 @@ class LiveBatchMatchedFilter(object):
 
         seg = slice(valid_start, valid_end)
 
-        # Ensure memory is 0 before correlating
+        # Zero the tail of each template's slot in cout (the IFFT *input*).
+        # Correlation only fills the first flen = N/2+1 samples, and the
+        # complex IFFT needs the rest to be 0. cout is shared between groups
+        # of different slot sizes (and the veto correlate), so stale data
+        # can be left there. out needs no clearing: the IFFT overwrites it.
         flen = len(tgroup[0])
         cmem = self.cout_mem[mid].data.reshape(len(tgroup), psize)
         cmem[:, flen:] = 0
@@ -1751,14 +1996,13 @@ class LiveBatchMatchedFilter(object):
         # Find the peaks in our SNR times series from the various templates
         i = 0
         for htilde in tgroup:
-            if hasattr(htilde, 'time_offset'):
-                if 'time_offset' not in result:
-                    result['time_offset'] = []
+            if hasattr(htilde, "time_offset") and "time_offset" not in result:
+                result["time_offset"] = []
 
             l = htilde.out[seg].abs_arg_max()
 
             sgm = htilde.sigmasq(psd)
-            norm = 4.0 * htilde.delta_f / (sgm ** 0.5)
+            norm = 4.0 * htilde.delta_f / (sgm**0.5)
 
             l += valid_start
             snrv = numpy.array([htilde.out[l]])
@@ -1773,8 +2017,10 @@ class LiveBatchMatchedFilter(object):
             # We have an SNR so high that we will drop the entire analysis
             # of this chunk of time!
             if self.snr_abort_threshold is not None and s > self.snr_abort_threshold:
-                logger.info("We are seeing some *really* high SNRs, let's "
-                            "assume they aren't signals and just give up")
+                logger.info(
+                    "We are seeing some *really* high SNRs, let's "
+                    "assume they aren't signals and just give up"
+                )
                 return False, []
 
             veto_info.append((snrv, norm, l, htilde, stilde))
@@ -1782,7 +2028,7 @@ class LiveBatchMatchedFilter(object):
             snr[i] = snrv[0] * norm
             sigmasq[i] = sgm
             templates[i] = htilde.id
-            if not hasattr(htilde, 'dict_params'):
+            if not hasattr(htilde, "dict_params"):
                 htilde.dict_params = {}
                 for key in tkeys:
                     htilde.dict_params[key] = htilde.params[key]
@@ -1790,30 +2036,38 @@ class LiveBatchMatchedFilter(object):
             for key in tkeys:
                 result[key].append(htilde.dict_params[key])
 
-            if hasattr(htilde, 'time_offset'):
-                result['time_offset'].append(htilde.time_offset)
+            if hasattr(htilde, "time_offset"):
+                result["time_offset"].append(htilde.time_offset)
 
             i += 1
 
-        result['snr'] = abs(snr[0:i])
-        result['coa_phase'] = numpy.angle(snr[0:i])
-        result['end_time'] = time[0:i]
-        result['template_id'] = templates[0:i]
-        result['sigmasq'] = sigmasq[0:i]
+        result["snr"] = abs(snr[0:i])
+        result["coa_phase"] = numpy.angle(snr[0:i])
+        result["end_time"] = time[0:i]
+        result["template_id"] = templates[0:i]
+        result["sigmasq"] = sigmasq[0:i]
 
         for key in tkeys:
             result[key] = numpy.array(result[key])
 
-        if 'time_offset' in result:
-            result['time_offset'] = numpy.array(result['time_offset'])
+        if "time_offset" in result:
+            result["time_offset"] = numpy.array(result["time_offset"])
 
         return result, veto_info
 
-def followup_event_significance(ifo, data_reader, bank,
-                                template_id, coinc_times,
-                                coinc_threshold=0.005,
-                                lookback=150, duration=0.095):
-    """Given a detector, a template waveform and a set of candidate event
+
+def followup_event_significance(
+    ifo,
+    data_reader,
+    bank,
+    template_id,
+    coinc_times,
+    coinc_threshold=0.005,
+    lookback=150,
+    duration=0.095,
+):
+    """
+    Given a detector, a template waveform and a set of candidate event
     times in different detectors, perform an on-source/off-source analysis
     to determine if the SNR in the first detector has a significant peak
     in the on-source window. The significance is given in terms of a
@@ -1862,14 +2116,16 @@ def followup_event_significance(ifo, data_reader, bank,
     followup_info: dict or None
         Results of the followup calculation (see above) or None if `ifo` did
         not have usable data.
+
     """
     from pycbc.waveform import get_waveform_filter_length_in_time
+
     tmplt = bank.table[template_id]
-    length_in_time = get_waveform_filter_length_in_time(tmplt['approximant'],
-                                                        tmplt)
+    length_in_time = get_waveform_filter_length_in_time(tmplt["approximant"], tmplt)
 
     # calculate onsource time range
     from pycbc.detector import Detector
+
     onsource_start = -numpy.inf
     onsource_end = numpy.inf
     fdet = Detector(ifo)
@@ -1877,10 +2133,8 @@ def followup_event_significance(ifo, data_reader, bank,
     for cifo in coinc_times:
         time = coinc_times[cifo]
         dtravel = Detector(cifo).light_travel_time_to_detector(fdet)
-        if time - dtravel > onsource_start:
-            onsource_start = time - dtravel
-        if time + dtravel < onsource_end:
-            onsource_end = time + dtravel
+        onsource_start = max(onsource_start, time - dtravel)
+        onsource_end = min(onsource_end, time + dtravel)
 
     # Source must be within this time window to be considered a possible
     # coincidence
@@ -1898,13 +2152,11 @@ def followup_event_significance(ifo, data_reader, bank,
     trim_pad = data_reader.trim_padding * data_reader.strain.delta_t
     buffer_duration = lookback + 2 * trim_pad + length_in_time
     buffer_samples = bank.round_up(int(buffer_duration * bank.sample_rate))
-    max_safe_buffer_samples = int(
-        0.9 * data_reader.strain.duration * bank.sample_rate
-    )
+    max_safe_buffer_samples = int(0.9 * data_reader.strain.duration * bank.sample_rate)
     if buffer_samples > max_safe_buffer_samples:
         buffer_samples = max_safe_buffer_samples
-        new_lookback = (
-            buffer_samples / bank.sample_rate - (2 * trim_pad + length_in_time)
+        new_lookback = buffer_samples / bank.sample_rate - (
+            2 * trim_pad + length_in_time
         )
         # Require a minimum lookback time of twice the onsource window or SNR
         # time series (whichever is longer) so we have enough data for the
@@ -1912,19 +2164,19 @@ def followup_event_significance(ifo, data_reader, bank,
         # samples
         min_required_lookback = 2 * max(onsource_end - onsource_start, duration)
         if new_lookback > min_required_lookback:
-            logging.warning(
-                'Strain buffer too short for a lookback time of %f s, '
-                'reducing lookback to %f s',
+            logger.warning(
+                "Strain buffer too short for a lookback time of %f s, "
+                "reducing lookback to %f s",
                 lookback,
-                new_lookback
+                new_lookback,
             )
         else:
-            logging.error(
-                'Strain buffer too short to compute the followup SNR time '
-                'series for template %d, will not use %s for followup. '
-                'Either use shorter templates, or raise --max-length.',
+            logger.error(
+                "Strain buffer too short to compute the followup SNR time "
+                "series for template %d, will not use %s for followup. "
+                "Either use shorter templates, or raise --max-length.",
                 template_id,
-                ifo
+                ifo,
             )
             return None
     buffer_duration = buffer_samples / bank.sample_rate
@@ -1936,13 +2188,11 @@ def followup_event_significance(ifo, data_reader, bank,
             - data_reader.reduced_pad * data_reader.strain.delta_t
             - buffer_duration
         )
-        if not data_reader.state.is_extent_valid(
-            state_start_time, buffer_duration
-        ):
-            logging.info(
-                '%s strain buffer contains invalid data during lookback, '
-                'will not use for followup',
-                ifo
+        if not data_reader.state.is_extent_valid(state_start_time, buffer_duration):
+            logger.info(
+                "%s strain buffer contains invalid data during lookback, "
+                "will not use for followup",
+                ifo,
             )
             return None
 
@@ -1952,10 +2202,10 @@ def followup_event_significance(ifo, data_reader, bank,
         dq_start_time = onsource_start - duration / 2.0
         dq_duration = onsource_end - onsource_start + duration
         if not data_reader.dq.is_extent_valid(dq_start_time, dq_duration):
-            logging.info(
-                '%s DQ buffer indicates invalid data during onsource window, '
-                'will not use for followup',
-                ifo
+            logger.info(
+                "%s DQ buffer indicates invalid data during onsource window, "
+                "will not use for followup",
+                ifo,
             )
             return None
 
@@ -1980,7 +2230,7 @@ def followup_event_significance(ifo, data_reader, bank,
     window = int((onsource_end - onsource_start) * snr.sample_rate)
     nsamples = int(len(bkg) / window)
 
-    peaks = bkg[:nsamples*window].reshape(nsamples, window).max(axis=1)
+    peaks = bkg[: nsamples * window].reshape(nsamples, window).max(axis=1)
     num_louder_bg = (peaks >= peak_value).sum()
     pvalue = (1 + num_louder_bg) / float(1 + nsamples)
     pvalue_saturated = num_louder_bg == 0
@@ -1988,25 +2238,25 @@ def followup_event_significance(ifo, data_reader, bank,
     # Return recentered source SNR for bayestar, along with p-value, and trig
     peak_full = int((peak_time - snr.start_time) / snr.delta_t)
     half_dur_samples = int(snr.sample_rate * duration / 2)
-    snr_slice = slice(peak_full - half_dur_samples,
-                      peak_full + half_dur_samples + 1)
+    snr_slice = slice(peak_full - half_dur_samples, peak_full + half_dur_samples + 1)
     baysnr = snr[snr_slice]
 
-    logger.info('Adding %s to candidate, pvalue %s, %s samples', ifo,
-                pvalue, nsamples)
+    logger.info("Adding %s to candidate, pvalue %s, %s samples", ifo, pvalue, nsamples)
 
     return {
-        'snr_series': baysnr * norm,
-        'peak_time': peak_time,
-        'pvalue': pvalue,
-        'pvalue_saturated': pvalue_saturated,
-        'sigma2': sigma2
+        "snr_series": baysnr * norm,
+        "peak_time": peak_time,
+        "pvalue": pvalue,
+        "pvalue_saturated": pvalue_saturated,
+        "sigma2": sigma2,
     }
 
-def compute_followup_snr_series(data_reader, htilde, trig_time,
-                                duration=0.095, check_state=True,
-                                coinc_window=0.05):
-    """Given a StrainBuffer, a template frequency series and a trigger time,
+
+def compute_followup_snr_series(
+    data_reader, htilde, trig_time, duration=0.095, check_state=True, coinc_window=0.05
+):
+    """
+    Given a StrainBuffer, a template frequency series and a trigger time,
     compute a portion of the SNR time series centered on the trigger for its
     rapid sky localization and followup.
 
@@ -2043,27 +2293,28 @@ def compute_followup_snr_series(data_reader, htilde, trig_time,
     snr : TimeSeries
         The portion of SNR around the trigger. None if the detector is offline
         or has bad data quality, and check_state is True.
+
     """
     if check_state:
         # was the detector observing for the full amount of involved data?
         state_start_time = trig_time - duration / 2 - htilde.length_in_time
         state_end_time = trig_time + duration / 2
         state_duration = state_end_time - state_start_time
-        if data_reader.state is not None:
-            if not data_reader.state.is_extent_valid(state_start_time,
-                                                     state_duration):
+        if data_reader.state is not None:  # noqa: SIM102
+            if not data_reader.state.is_extent_valid(state_start_time, state_duration):
                 return None
 
         # was the data quality ok for the full amount of involved data?
         dq_start_time = state_start_time - data_reader.dq_padding
         dq_duration = state_duration + 2 * data_reader.dq_padding
-        if data_reader.dq is not None:
+        if data_reader.dq is not None:  # noqa: SIM102
             if not data_reader.dq.is_extent_valid(dq_start_time, dq_duration):
                 return None
 
     stilde = data_reader.overwhitened_data(htilde.delta_f)
-    snr, _, norm = matched_filter_core(htilde, stilde,
-                                          h_norm=htilde.sigmasq(stilde.psd))
+    snr, _, norm = matched_filter_core(
+        htilde, stilde, h_norm=htilde.sigmasq(stilde.psd)
+    )
 
     valid_end = int(len(snr) - data_reader.trim_padding)
     valid_start = int(valid_end - data_reader.blocksize * snr.sample_rate)
@@ -2072,16 +2323,17 @@ def compute_followup_snr_series(data_reader, htilde, trig_time,
     coinc_samples = int(snr.sample_rate * coinc_window)
     valid_start -= half_dur_samples + coinc_samples
     valid_end += half_dur_samples
-    if valid_start < 0 or valid_end > len(snr)-1:
-        raise ValueError(('Requested SNR duration ({0} s)'
-                          ' too long').format(duration))
+    if valid_start < 0 or valid_end > len(snr) - 1:
+        raise ValueError(f"Requested SNR duration ({duration} s) too long")
 
     # Onsource slice for Bayestar followup
     onsource_idx = float(trig_time - snr.start_time) * snr.sample_rate
     onsource_idx = int(round(onsource_idx))
-    onsource_slice = slice(onsource_idx - half_dur_samples,
-                           onsource_idx + half_dur_samples + 1)
+    onsource_slice = slice(
+        onsource_idx - half_dur_samples, onsource_idx + half_dur_samples + 1
+    )
     return snr[onsource_slice] * norm
+
 
 def optimized_match(
     vec1,
@@ -2093,7 +2345,8 @@ def optimized_match(
     v2_norm=None,
     return_phase=False,
 ):
-    """Given two waveforms (as numpy arrays),
+    """
+    Given two waveforms (as numpy arrays),
     compute the optimized match between them, making use
     of scipy.minimize_scalar.
 
@@ -2128,8 +2381,8 @@ def optimized_match(
         The number of samples to shift to get the match.
     phi: float
         Phase to rotate complex waveform to get the match, if desired.
-    """
 
+    """
     from scipy.optimize import minimize_scalar
 
     htilde = make_frequency_series(vec1)
@@ -2160,9 +2413,9 @@ def optimized_match(
     waveform_1 = htilde.numpy()
     waveform_2 = stilde.numpy()
 
-    N = (len(stilde) - 1) * 2
+    tlen = (len(stilde) - 1) * 2
     kmin, kmax = get_cutoff_indices(
-        low_frequency_cutoff, high_frequency_cutoff, delta_f, N
+        low_frequency_cutoff, high_frequency_cutoff, delta_f, tlen
     )
     mask = slice(kmin, kmax)
 
@@ -2170,10 +2423,7 @@ def optimized_match(
     waveform_2 = waveform_2[mask]
     frequencies = frequencies[mask]
 
-    if psd is not None:
-        psd_arr = psd.numpy()[mask]
-    else:
-        psd_arr = numpy.ones_like(waveform_1)
+    psd_arr = psd.numpy()[mask] if psd is not None else numpy.ones_like(waveform_1)
 
     def product(a, b):
         integral = numpy.sum(numpy.conj(a) * b / psd_arr) * delta_f
@@ -2199,27 +2449,35 @@ def optimized_match(
 
     norm = numpy.sqrt(norm_1 * norm_2)
 
-    res = minimize_scalar(
-        to_minimize,
-        method="brent",
-        bracket=(-delta_t, delta_t)
-    )
+    res = minimize_scalar(to_minimize, method="brent", bracket=(-delta_t, delta_t))
     m, angle = product_offset(res.x)
 
     if return_phase:
         return m / norm, res.x / delta_t + max_id, -angle
-    else:
-        return m / norm, res.x / delta_t + max_id
+    return m / norm, res.x / delta_t + max_id
 
 
-__all__ = ['match', 'optimized_match', 'matched_filter', 'sigmasq', 'sigma', 'get_cutoff_indices',
-           'sigmasq_series', 'make_frequency_series', 'overlap',
-           'overlap_cplx', 'matched_filter_core', 'correlate',
-           'MatchedFilterControl', 'LiveBatchMatchedFilter',
-           'MatchedFilterSkyMaxControl', 'MatchedFilterSkyMaxControlNoPhase',
-           'compute_max_snr_over_sky_loc_stat_no_phase',
-           'compute_max_snr_over_sky_loc_stat',
-           'compute_followup_snr_series',
-           'compute_u_val_for_sky_loc_stat_no_phase',
-           'compute_u_val_for_sky_loc_stat',
-           'followup_event_significance']
+__all__ = [
+    "LiveBatchMatchedFilter",
+    "MatchedFilterControl",
+    "MatchedFilterSkyMaxControl",
+    "MatchedFilterSkyMaxControlNoPhase",
+    "compute_followup_snr_series",
+    "compute_max_snr_over_sky_loc_stat",
+    "compute_max_snr_over_sky_loc_stat_no_phase",
+    "compute_u_val_for_sky_loc_stat",
+    "compute_u_val_for_sky_loc_stat_no_phase",
+    "correlate",
+    "followup_event_significance",
+    "get_cutoff_indices",
+    "make_frequency_series",
+    "match",
+    "matched_filter",
+    "matched_filter_core",
+    "optimized_match",
+    "overlap",
+    "overlap_cplx",
+    "sigma",
+    "sigmasq",
+    "sigmasq_series",
+]

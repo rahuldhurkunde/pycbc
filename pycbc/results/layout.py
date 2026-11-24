@@ -25,8 +25,8 @@ def two_column_layout(path, cols, unique="", filename=None, **kwargs):
     Parameters
     ----------
     path: str
-        Directory to make the well html file in. Ignored if filename is
-        given.
+        Directory containing the files shown in the well. The well html
+        file is made here too, unless filename is given.
     unique: str
         String to add to end of well name. Used if you want more than one well.
     cols: list of tuples
@@ -38,11 +38,15 @@ def two_column_layout(path, cols, unique="", filename=None, **kwargs):
         '<path>/well<unique>.html'. The given name should still start
         with 'well' for pycbc_make_html_page to render it inline.
     """
+    # If path is absolute, os.path.join ignores the cwd and returns only path
+    final_dir = os.path.join(os.getcwd(), path)
     if filename is None:
-        filename = os.path.join(os.getcwd(), path, f"well{unique}.html")
+        filename = os.path.join(final_dir, f"well{unique}.html")
     from pycbc.results.render import render_workflow_html_template
 
-    render_workflow_html_template(filename, "two_column.html", cols, **kwargs)
+    render_workflow_html_template(
+        filename, "two_column.html", cols, final_dir=final_dir, **kwargs
+    )
 
 def single_layout(path, files, **kwargs):
     """
@@ -98,7 +102,7 @@ class SectionNumber:
         self.num = {}
 
         for num, sec in enumerate(secs):
-            self.name[sec] = "%s._%s" % (num + 1, sec)
+            self.name[sec] = f"{num + 1}._{sec}"
             self.num[sec] = num
             self.count[sec] = 1
 
@@ -114,8 +118,7 @@ class SectionNumber:
             sec, subsec = path.split("/")
             subnum = self.count[sec]
             num = self.num[sec]
-            name = "%s/%s.%02d_%s" % (self.name[sec], num + 1, subnum, subsec)
+            name = f"{self.name[sec]}/{num + 1}.{int(subnum):02d}_{subsec}"
             self.count[sec] += 1
             self.name[path] = name
-        path = os.path.join(os.getcwd(), self.base, name)
-        return path
+        return os.path.join(os.getcwd(), self.base, name)

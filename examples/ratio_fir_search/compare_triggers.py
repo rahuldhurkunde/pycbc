@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""Compare triggers from the FIR/ratio search (run_fir_search.sh) against
+"""
+Compare triggers from the FIR/ratio search (run_fir_search.sh) against
 the plain matched-filter reference search (run_reference_search.sh).
 
 For each FIR-search trigger, finds the closest-in-time reference trigger
@@ -15,6 +16,7 @@ accuracy relative to the bank's own (double-precision) construction-time
 verification -- so a several-times-larger measured value than predicted
 is expected, not a sign of a bug.
 """
+
 import argparse
 
 import h5py
@@ -42,21 +44,26 @@ def fir_bank_params(path):
 def matched_snr_diffs(reference, fir, sample_rate):
     tol = 0.5 / sample_rate
     ref_time = reference["end_time"]
+    ref_hash = reference["template_hash"]
+    ref_snr = reference["snr"]
     diffs = []
     ref_snrs = []
     fir_snrs = []
     times = []
     for i in range(len(fir["end_time"])):
         t = fir["end_time"][i]
-        j = np.abs(ref_time - t).argmin()
-        if (abs(ref_time[j] - t) < tol
-                and fir["template_hash"][i] == reference["template_hash"][j]):
-            diffs.append(fir["snr"][i] - reference["snr"][j])
-            ref_snrs.append(reference["snr"][j])
+        mask = ref_hash == fir["template_hash"][i]
+        if not np.any(mask):
+            continue
+        rt = ref_time[mask]
+        j = np.abs(rt - t).argmin()
+        if abs(rt[j] - t) < tol:
+            rs = ref_snr[mask][j]
+            diffs.append(fir["snr"][i] - rs)
+            ref_snrs.append(rs)
             fir_snrs.append(fir["snr"][i])
             times.append(t)
-    return (np.array(diffs), np.array(ref_snrs),
-            np.array(fir_snrs), np.array(times))
+    return (np.array(diffs), np.array(ref_snrs), np.array(fir_snrs), np.array(times))
 
 
 def main():
@@ -64,23 +71,35 @@ def main():
     parser.add_argument("--reference-file", default="reference.hdf")
     parser.add_argument("--fir-file", default="fir.hdf")
     parser.add_argument("--fir-bank-file", default="fir_full_bank.hdf")
-    parser.add_argument("--allowed-margin-factor", type=float, default=4.0,
-                        help="How many multiples of the mismatch-predicted "
-                             "std to allow before flagging a problem.")
-    parser.add_argument("--output-plot", default=None,
-                        help="Path to save trigger comparison plot.")
+    parser.add_argument(
+        "--allowed-margin-factor",
+        type=float,
+        default=2.0,
+        help="How many multiples of the mismatch-predicted "
+        "std to allow before flagging a problem.",
+    )
+    parser.add_argument(
+        "--min-match-fraction",
+        type=float,
+        default=0.95,
+        help="Minimum fraction of triggers that must match between "
+        "reference and FIR searches.",
+    )
+    parser.add_argument(
+        "--output-plot", default=None, help="Path to save trigger comparison plot."
+    )
     args = parser.parse_args()
 
     reference = load_triggers(args.reference_file)
     fir = load_triggers(args.fir_file)
     min_match, sample_rate = fir_bank_params(args.fir_bank_file)
 
-    diffs, ref_snrs, fir_snrs, times = matched_snr_diffs(
-        reference, fir, sample_rate
-    )
+    diffs, ref_snrs, fir_snrs, times = matched_snr_diffs(reference, fir, sample_rate)
     if len(diffs) == 0:
-        raise SystemExit("No triggers matched between the two searches -- "
-                         "did both searches run over the same data/bank?")
+        raise SystemExit(
+            "No triggers matched between the two searches -- "
+            "did both searches run over the same data/bank?"
+        )
 
     measured_std = float(np.std(diffs))
     predicted_std = float(np.sqrt(2.0 * (1.0 - min_match)))
@@ -88,7 +107,11 @@ def main():
 
     n_ref = len(reference["end_time"])
     n_fir = len(fir["end_time"])
-    print(f"matched triggers: {len(diffs)} (reference={n_ref}, fir={n_fir})")
+    match_frac = len(diffs) / max(n_ref, n_fir)
+    print(
+        f"matched triggers: {len(diffs)} "
+        f"(reference={n_ref}, fir={n_fir}, fraction={match_frac:.3f})"
+    )
     print(f"FIR bank min_match target: {min_match}")
     print(f"mismatch-predicted SNR-difference std: {predicted_std:.6g}")
     print(f"measured SNR-difference std:           {measured_std:.6g}")
@@ -96,6 +119,7 @@ def main():
 
     if args.output_plot:
         import matplotlib
+
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
@@ -104,8 +128,7 @@ def main():
         fir_mag = np.abs(fir_snrs)
         diff_mag = np.abs(diffs)
         ax1.scatter(ref_mag, fir_mag, s=8, alpha=0.5)
-        lims = [min(ref_mag.min(), fir_mag.min()),
-                max(ref_mag.max(), fir_mag.max())]
+        lims = [min(ref_mag.min(), fir_mag.min()), max(ref_mag.max(), fir_mag.max())]
         ax1.plot(lims, lims, "r--", label="y = x")
         ax1.set_xlabel("Reference |SNR|")
         ax1.set_ylabel("FIR |SNR|")
@@ -126,6 +149,11 @@ def main():
         fig.savefig(args.output_plot, dpi=150)
         plt.close(fig)
 
+    if match_frac < args.min_match_fraction:
+        raise SystemExit(
+            f"Matched trigger fraction {match_frac:.3f} is below "
+            f"minimum required {args.min_match_fraction:.3f}."
+        )
     if ratio > args.allowed_margin_factor:
         raise SystemExit(
             f"Measured std is {ratio:.2f}x the mismatch prediction, "

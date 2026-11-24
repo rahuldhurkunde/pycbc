@@ -4,22 +4,25 @@ estimation.
 
 Documentation for nessai: https://nessai.readthedocs.io/en/latest/
 """
+
 import ast
 import logging
 import os
 
 import nessai.flowsampler
-import nessai.model
 import nessai.livepoint
+import nessai.model
 import nessai.utils.multiprocessing
 import nessai.utils.settings
 import numpy
 import numpy.lib.recfunctions as rfn
 
+from ...pool import choose_pool
+from ..io import NessaiFile, loadfile
 from .base import BaseSampler, setup_output
 from .base_mcmc import get_optional_arg_from_config
-from ..io import NessaiFile, loadfile
-from ...pool import choose_pool
+
+logger = logging.getLogger(__name__)
 
 
 class NessaiSampler(BaseSampler):
@@ -106,16 +109,12 @@ class NessaiSampler(BaseSampler):
             )
 
         if kwargs is not None:
-            logging.info("Updating keyword arguments with %s", kwargs)
-            extra_kwds.update(
-                {k: v for k, v in kwargs.items() if k in default_kwds}
-            )
-            run_kwds.update(
-                {k: v for k, v in kwargs.items() if k in default_run_kwds}
-            )
+            logger.info("Updating keyword arguments with %s", kwargs)
+            extra_kwds.update({k: v for k, v in kwargs.items() if k in default_kwds})
+            run_kwds.update({k: v for k, v in kwargs.items() if k in default_run_kwds})
 
         if self._sampler is None:
-            logging.info("Initialising nessai FlowSampler")
+            logger.info("Initialising nessai FlowSampler")
             self._sampler = nessai.flowsampler.FlowSampler(
                 self.model_call,
                 output=output,
@@ -127,12 +126,13 @@ class NessaiSampler(BaseSampler):
                 checkpoint_callback=self.checkpoint_callback,
                 **extra_kwds,
             )
-        logging.info("Starting sampling with nessai")
+        logger.info("Starting sampling with nessai")
         self._sampler.run(**run_kwds)
 
     @staticmethod
     def get_default_kwds(importance_nested_sampler=False):
-        """Return lists of all allowed keyword arguments for nessai.
+        """
+        Return lists of all allowed keyword arguments for nessai.
 
         Returns
         -------
@@ -140,6 +140,7 @@ class NessaiSampler(BaseSampler):
             List of keyword arguments that can be passed to FlowSampler
         run_kwds: list
             List of keyword arguments that can be passed to FlowSampler.run
+
         """
         return nessai.utils.settings.get_all_kwargs(
             importance_nested_sampler=importance_nested_sampler,
@@ -147,17 +148,15 @@ class NessaiSampler(BaseSampler):
         )
 
     @classmethod
-    def from_config(
-        cls, cp, model, output_file=None, nprocesses=1, use_mpi=False
-    ):
+    def from_config(cls, cp, model, output_file=None, nprocesses=1, use_mpi=False):
         """
         Loads the sampler from the given config file.
         """
         section = "sampler"
         # check name
-        assert (
-            cp.get(section, "name") == cls.name
-        ), "name in section [sampler] must match mine"
+        assert cp.get(section, "name") == cls.name, (
+            "name in section [sampler] must match mine"
+        )
 
         if cp.has_option(section, "importance_nested_sampler"):
             importance_nested_sampler = cp.getboolean(
@@ -167,9 +166,7 @@ class NessaiSampler(BaseSampler):
         else:
             importance_nested_sampler = False
 
-        default_kwds, default_run_kwds = cls.get_default_kwds(
-            importance_nested_sampler
-        )
+        default_kwds, default_run_kwds = cls.get_default_kwds(importance_nested_sampler)
 
         # Keyword arguments the user cannot configure via the config
         remove_kwds = [
@@ -191,9 +188,9 @@ class NessaiSampler(BaseSampler):
         # various types would be difficult. However, one may wish to revisit
         # this in future, e.g. if evaluating code is a concern.
         for d_out, d_defaults in zip(
-            [kwds, run_kwds], [default_kwds, default_run_kwds]
+            [kwds, run_kwds], [default_kwds, default_run_kwds], strict=True
         ):
-            for k in d_defaults.keys():
+            for k in d_defaults:
                 if cp.has_option(section, k):
                     option = cp.get(section, k)
                     try:
@@ -206,17 +203,13 @@ class NessaiSampler(BaseSampler):
         # Specified kwds
         ignore_kwds = {"nlive", "name"}
         invalid_kwds = (
-            cp[section].keys()
-            - set().union(kwds.keys(), run_kwds.keys())
-            - ignore_kwds
+            cp[section].keys() - set().union(kwds.keys(), run_kwds.keys()) - ignore_kwds
         )
 
         if invalid_kwds:
-            raise RuntimeError(
-                f"Config contains unknown options: {invalid_kwds}"
-            )
-        logging.info("nessai keyword arguments: %s", kwds)
-        logging.info("nessai run keyword arguments: %s", run_kwds)
+            raise RuntimeError(f"Config contains unknown options: {invalid_kwds}")
+        logger.info("nessai keyword arguments: %s", kwds)
+        logger.info("nessai run keyword arguments: %s", run_kwds)
 
         loglikelihood_function = get_optional_arg_from_config(
             cp, section, "loglikelihood-function"
@@ -242,13 +235,15 @@ class NessaiSampler(BaseSampler):
         initial_distribution=None,
         samples_file=None,
     ):
-        """Sets up the starting point for the sampler.
+        """
+        Sets up the starting point for the sampler.
 
         This is not used for nessai.
         """
 
     def checkpoint_callback(self, state):
-        """Callback for checkpointing.
+        """
+        Callback for checkpointing.
 
         This will be called periodically by nessai.
         """
@@ -266,21 +261,20 @@ class NessaiSampler(BaseSampler):
         try:
             with loadfile(self.checkpoint_file, "r") as fp:
                 self.resume_data = fp.read_pickled_data_from_checkpoint_file()
-            logging.info(
-                "Found valid checkpoint file: %s", self.checkpoint_file
-            )
+            logger.info("Found valid checkpoint file: %s", self.checkpoint_file)
         except Exception as e:
-            logging.info("Failed to load checkpoint file with error: %s", e)
+            logger.info("Failed to load checkpoint file with error: %s", e)
 
     def finalize(self):
         """Finalize sampling"""
         logz = self._sampler.ns.log_evidence
         dlogz = self._sampler.ns.log_evidence_error
-        logging.info("log Z, dlog Z: %s, %s", logz, dlogz)
+        logger.info("log Z, dlog Z: %s, %s", logz, dlogz)
         self.checkpoint()
 
     def write_results(self, filename):
-        """Write the results to a given file.
+        """
+        Write the results to a given file.
 
         Writes the nested samples, log-evidence and log-evidence error.
         """
@@ -293,7 +287,8 @@ class NessaiSampler(BaseSampler):
 
 
 class NessaiModel(nessai.model.Model):
-    """Wrapper for PyCBC Inference model class for use with nessai.
+    """
+    Wrapper for PyCBC Inference model class for use with nessai.
 
     Parameters
     ----------
@@ -301,6 +296,7 @@ class NessaiModel(nessai.model.Model):
         A model instance from PyCBC.
     loglikelihood_function : str
         Name of the log-likelihood method to call.
+
     """
 
     def __init__(self, model, loglikelihood_function=None):
@@ -316,11 +312,7 @@ class NessaiModel(nessai.model.Model):
         bounds = {}
         for dist in model.prior_distribution.distributions:
             bounds.update(
-                **{
-                    k: [v.min, v.max]
-                    for k, v in dist.bounds.items()
-                    if k in self.names
-                }
+                **{k: [v.min, v.max] for k, v in dist.bounds.items() if k in self.names}
             )
         self.bounds = bounds
         # Prior and likelihood are not vectorised
@@ -341,7 +333,7 @@ class NessaiModel(nessai.model.Model):
             self.names,
         )
 
-    def new_point(self, N=1):
+    def new_point(self, N=1):  # noqa: N803
         """Draw a new point"""
         return self.to_live_points(self.model.prior_rvs(size=N))
 
@@ -360,19 +352,20 @@ class NessaiModel(nessai.model.Model):
         return getattr(self.model, self.loglikelihood_function)
 
     def from_unit_hypercube(self, x):
-        """Map from the unit-hypercube to the prior.
+        """
+        Map from the unit-hypercube to the prior.
 
         This is the only direction the importance nested sampler needs.
         """
         out = x.copy()
-        inv = self.model.prior_distribution.cdfinv(
-            **{p: x[p] for p in self.names})
+        inv = self.model.prior_distribution.cdfinv(**{p: x[p] for p in self.names})
         for p in self.names:
             out[p] = inv[p]
         return out
 
     def to_unit_hypercube(self, x):
-        """Map to the unit-hypercube from the prior.
+        """
+        Map to the unit-hypercube from the prior.
 
         Not supported: pycbc distributions provide the inverse CDF but not
         the forward CDF needed here. Only nessai options that map the flow
@@ -380,5 +373,5 @@ class NessaiModel(nessai.model.Model):
         sampler.
         """
         raise NotImplementedError(
-            "pycbc does not provide the forward CDF needed to map to the "
-            "unit hypercube")
+            "pycbc does not provide the forward CDF needed to map to the unit hypercube"
+        )

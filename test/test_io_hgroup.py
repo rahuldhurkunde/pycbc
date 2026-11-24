@@ -1,9 +1,11 @@
 import os
-import unittest
 import tempfile
+import unittest
+
 import h5py
 import numpy as np
-from utils import simple_exit, parse_args_cpu_only
+from utils import parse_args_cpu_only, simple_exit
+
 from pycbc.io.hdf import HFile, HGroup
 
 parse_args_cpu_only("io.hgroup")
@@ -16,10 +18,7 @@ def _dataset_has_checksumming(dataset):
     for i in range(n):
         tpl = plist.get_filter(i)
         name = tpl[-1]
-        if isinstance(name, bytes):
-            name_low = name.lower()
-        else:
-            name_low = str(name).lower()
+        name_low = name.lower() if isinstance(name, bytes) else str(name).lower()
         # check if fletcher32 has been anabled
         if (
             b"fletcher" in name_low
@@ -43,9 +42,7 @@ class TestIOHFile(unittest.TestCase):
             with HFile(p, "w") as f:
                 # This is a dataset which has been initialised without any data,
                 # but has a numeric dtype set
-                f.create_dataset(
-                    "shape_based_with_dtype", shape=(10,), dtype="f8"
-                )
+                f.create_dataset("shape_based_with_dtype", shape=(10,), dtype="f8")
                 should_be_checksummed.append("shape_based_with_dtype")
 
                 # Make a shape-based dataset where dtype isnt given
@@ -95,9 +92,7 @@ class TestIOHFile(unittest.TestCase):
                 should_not_be_checksummed.append("data_str_list")
 
                 # Make an object array from some string data
-                f.create_dataset(
-                    "data_obj_list", data=np.array(str_list, dtype=object)
-                )
+                f.create_dataset("data_obj_list", data=np.array(str_list, dtype=object))
                 should_not_be_checksummed.append("data_obj_list")
 
                 # Make a datasets from scalars:
@@ -114,15 +109,14 @@ class TestIOHFile(unittest.TestCase):
                     d = f[dataset_name]
                     self.assertTrue(
                         _dataset_has_checksumming(d),
-                        "checksumming should be enabled for %s dataset"
-                        % dataset_name,
+                        f"checksumming should be enabled for {dataset_name} dataset",
                     )
                 for dataset_name in should_not_be_checksummed:
                     d = f[dataset_name]
                     self.assertFalse(
                         _dataset_has_checksumming(d),
-                        "checksumming should be not enabled for %s dataset"
-                        % dataset_name,
+                        f"checksumming should be not enabled for {dataset_name} "
+                        "dataset",
                     )
 
     def test_getitem_returns_hgroup_and_root_parent_behaviour(self):
@@ -153,17 +147,17 @@ class TestIOHFile(unittest.TestCase):
                 )
 
     def test_create_dataset_incompatible_dtype_raises(self):
-        """Creating a dataset where data cannot be converted to the
+        """
+        Creating a dataset where data cannot be converted to the
         requested dtype should raise a TypeError or ValueError.
         """
         with tempfile.TemporaryDirectory() as td:
             p = os.path.join(td, "bad_dtype.hdf")
             # create a unicode numpy array whose elements are non-numeric
             arr = np.array(["a", "b", "c"], dtype="<U1")
-            with HFile(p, "w") as f:
-                # Attempting to write this array as floats should fail
-                with self.assertRaises((TypeError, ValueError)):
-                    f.create_dataset("bad", data=arr, dtype="f8")
+            # Attempting to write this array as floats should fail
+            with HFile(p, "w") as f, self.assertRaises((TypeError, ValueError)):
+                f.create_dataset("bad", data=arr, dtype="f8")
 
     def test_getitem_wraps_group_and_leaves_dataset(self):
         """

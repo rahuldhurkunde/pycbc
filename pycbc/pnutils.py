@@ -23,19 +23,20 @@
 #
 # =============================================================================
 #
-"""This module contains convenience pN functions. This includes calculating conversions
+"""
+This module contains convenience pN functions. This includes calculating conversions
 between quantities.
 """
 
 import logging
-import numpy
 
+import numpy
 from scipy.optimize import bisect, brentq, minimize
 
 from pycbc import conversions, libutils
-from pycbc.constants import MSUN_SI, PI, MTSUN_SI, PC_SI
+from pycbc.constants import MSUN_SI, MTSUN_SI, PC_SI, PI
 
-logger = logging.getLogger("pycbc.pnutils")
+logger = logging.getLogger(__name__)
 
 lalsim = libutils.import_optional("lalsimulation")
 
@@ -111,7 +112,8 @@ def eta_mass1_to_mass2(eta, mass1, return_mass_heavier=False, force_real=True):
 
 
 def mchirp_q_to_mass1_mass2(mchirp, q):
-    """This function takes a value of mchirp and the mass ratio
+    """
+    This function takes a value of mchirp and the mass ratio
     mass1/mass2 and returns the two component masses.
 
     The map from q to eta is
@@ -126,15 +128,16 @@ def mchirp_q_to_mass1_mass2(mchirp, q):
     return mass1, mass2
 
 
-def A0(f_lower):
-    """used in calculating chirp times: see Cokelaer, arxiv.org:0706.4437
+def A0(f_lower):  # noqa: N802
+    """
+    Used in calculating chirp times: see Cokelaer, arxiv.org:0706.4437
     appendix 1, also lalinspiral/python/sbank/tau0tau3.py
     """
     return conversions._a0(f_lower)
 
 
-def A3(f_lower):
-    """another parameter used for chirp times"""
+def A3(f_lower):  # noqa: N802
+    """Another parameter used for chirp times"""
     return conversions._a3(f_lower)
 
 
@@ -171,7 +174,7 @@ def get_beta_sigma_from_aligned_spins(eta, spin1z, spin2z):
     See <http://arxiv.org/pdf/0810.5336v3.pdf>.
 
     Parameters
-    -----------
+    ----------
     eta : float or numpy.array
         Symmetric mass ratio of the input system(s)
     spin1z : float or numpy.array
@@ -180,7 +183,7 @@ def get_beta_sigma_from_aligned_spins(eta, spin1z, spin2z):
         Spin(s) parallel to the orbit of the smallest body(ies)
 
     Returns
-    --------
+    -------
     beta : float or numpy.array
         The 1.5PN spin combination
     sigma : float or numpy.array
@@ -189,18 +192,19 @@ def get_beta_sigma_from_aligned_spins(eta, spin1z, spin2z):
         The 2.5PN spin combination
     chis : float or numpy.array
         (spin1z + spin2z) / 2.
+
     """
-    chiS = 0.5 * (spin1z + spin2z)
-    chiA = 0.5 * (spin1z - spin2z)
+    chi_s = 0.5 * (spin1z + spin2z)
+    chi_a = 0.5 * (spin1z - spin2z)
     delta = (1 - 4 * eta) ** 0.5
     spinspin = spin1z * spin2z
-    beta = (113.0 / 12.0 - 19.0 / 3.0 * eta) * chiS
-    beta += 113.0 / 12.0 * delta * chiA
+    beta = (113.0 / 12.0 - 19.0 / 3.0 * eta) * chi_s
+    beta += 113.0 / 12.0 * delta * chi_a
     sigma = eta / 48.0 * (474 * spinspin)
-    sigma += (1 - 2 * eta) * (81.0 / 16.0 * (chiS * chiS + chiA * chiA))
-    sigma += delta * (81.0 / 8.0 * (chiS * chiA))
-    gamma = (732985.0 / 2268.0 - 24260.0 / 81.0 * eta - 340.0 / 9.0 * eta * eta) * chiS
-    gamma += (732985.0 / 2268.0 + 140.0 / 9.0 * eta) * delta * chiA
+    sigma += (1 - 2 * eta) * (81.0 / 16.0 * (chi_s * chi_s + chi_a * chi_a))
+    sigma += delta * (81.0 / 8.0 * (chi_s * chi_a))
+    gamma = (732985.0 / 2268.0 - 24260.0 / 81.0 * eta - 340.0 / 9.0 * eta * eta) * chi_s
+    gamma += (732985.0 / 2268.0 + 140.0 / 9.0 * eta) * delta * chi_a
     return beta, sigma, gamma
 
 
@@ -216,33 +220,34 @@ def megaparsecs_to_meters(distance):
     return parsecs_to_meters(distance) * 1e6
 
 
-def velocity_to_frequency(v, M):
-    return conversions.velocity_to_frequency(v, M)
+def velocity_to_frequency(v, mtotal):
+    return conversions.velocity_to_frequency(v, mtotal)
 
 
-def frequency_to_velocity(f, M):
-    return conversions.frequency_to_velocity(f, M)
+def frequency_to_velocity(f, mtotal):
+    return conversions.frequency_to_velocity(f, mtotal)
 
 
-def f_SchwarzISCO(M):
+def f_schwarz_isco(mtotal):
     """
     Innermost stable circular orbit (ISCO) for a test particle
     orbiting a Schwarzschild black hole
 
     Parameters
     ----------
-    M : float or numpy.array
+    mtotal : float or numpy.array
         Total mass in solar mass units
 
     Returns
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
-    return conversions.f_schwarzchild_isco(M)
+    return conversions.f_schwarzchild_isco(mtotal)
 
 
-def f_BKLISCO(m1, m2):
+def f_bkl_isco(m1, m2):
     """
     Mass ratio dependent ISCO derived from estimates of the final spin
     of a merged black hole in a paper by Buonanno, Kidder, Lehner
@@ -259,31 +264,33 @@ def f_BKLISCO(m1, m2):
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
     # q is defined to be in [0,1] for this formula
     q = numpy.minimum(m1 / m2, m2 / m1)
-    return f_SchwarzISCO(m1 + m2) * (1 + 2.8 * q - 2.6 * q * q + 0.8 * q * q * q)
+    return f_schwarz_isco(m1 + m2) * (1 + 2.8 * q - 2.6 * q * q + 0.8 * q * q * q)
 
 
-def f_LightRing(M):
+def f_light_ring(mtotal):
     """
     Gravitational wave frequency corresponding to the light-ring orbit,
     equal to 1/(3**(3/2) pi M) : see InspiralBankGeneration.c
 
     Parameters
     ----------
-    M : float or numpy.array
+    mtotal : float or numpy.array
         Total mass in solar mass units
 
     Returns
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
-    return 1.0 / (3.0 ** (1.5) * PI * M * MTSUN_SI)
+    return 1.0 / (3.0 ** (1.5) * PI * mtotal * MTSUN_SI)
 
 
-def f_ERD(M):
+def f_erd(mtotal):
     """
     Effective RingDown frequency studied in Pan et al. (arXiv:0704.1964)
     found to give good fit between stationary-phase templates and
@@ -292,18 +299,19 @@ def f_ERD(M):
 
     Parameters
     ----------
-    M : float or numpy.array
+    mtotal : float or numpy.array
         Total mass in solar mass units
 
     Returns
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
-    return 1.07 * 0.5326 / (2 * PI * 0.955 * M * MTSUN_SI)
+    return 1.07 * 0.5326 / (2 * PI * 0.955 * mtotal * MTSUN_SI)
 
 
-def f_FRD(m1, m2):
+def f_frd(m1, m2):
     """
     Fundamental RingDown frequency calculated from the Berti, Cardoso and
     Will (gr-qc/0512160) value for the omega_220 QNM frequency using
@@ -321,6 +329,7 @@ def f_FRD(m1, m2):
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
     m_total, eta = mass1_mass2_to_mtotal_eta(m1, m2)
     tmp = (1.0 - 0.63 * (1.0 - 3.4641016 * eta + 2.9 * eta**2) ** (0.3)) / (
@@ -329,7 +338,7 @@ def f_FRD(m1, m2):
     return tmp / (2.0 * PI * m_total * MTSUN_SI)
 
 
-def f_LRD(m1, m2):
+def f_lrd(m1, m2):
     """
     Lorentzian RingDown frequency = 1.2*FRD which captures part of
     the Lorentzian tail from the decay of the QNMs
@@ -345,12 +354,14 @@ def f_LRD(m1, m2):
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
-    return 1.2 * f_FRD(m1, m2)
+    return 1.2 * f_frd(m1, m2)
 
 
 def _get_freq(freqfunc, m1, m2, s1z, s2z):
-    """Wrapper of the LALSimulation function returning the frequency
+    """
+    Wrapper of the LALSimulation function returning the frequency
     for a given frequency function and template parameters.
 
     Parameters
@@ -370,6 +381,7 @@ def _get_freq(freqfunc, m1, m2, s1z, s2z):
     -------
     f : float
         Frequency in Hz
+
     """
     return lalsim.SimInspiralGetFrequency(
         solar_mass_to_kg(m1),
@@ -410,13 +422,15 @@ def get_freq(freqfunc, m1, m2, s1z, s2z):
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
     lalsim_ffunc = getattr(lalsim, freqfunc)
     return _vec_get_freq(lalsim_ffunc, m1, m2, s1z, s2z)
 
 
 def _get_final_freq(approx, m1, m2, s1z, s2z):
-    """Wrapper of the LALSimulation function returning the final (highest)
+    """
+    Wrapper of the LALSimulation function returning the final (highest)
     frequency for a given approximant an template parameters
 
     Parameters
@@ -436,6 +450,7 @@ def _get_final_freq(approx, m1, m2, s1z, s2z):
     -------
     f : float
         Frequency in Hz
+
     """
     return lalsim.SimInspiralGetFinalFreq(
         solar_mass_to_kg(m1),
@@ -455,7 +470,8 @@ _vec_get_final_freq = numpy.vectorize(_get_final_freq)
 
 
 def get_final_freq(approx, m1, m2, s1z, s2z):
-    """Returns the final (highest) frequency for a given approximant using
+    """
+    Returns the final (highest) frequency for a given approximant using
     given template parameters.
 
     NOTE: TaylorTx and TaylorFx are currently all given an ISCO cutoff !!
@@ -477,6 +493,7 @@ def get_final_freq(approx, m1, m2, s1z, s2z):
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
     # Unfortunately we need a few special cases (quite hacky in the case of
     # IMRPhenomXAS) because some useful approximants are not understood by
@@ -493,13 +510,13 @@ def get_final_freq(approx, m1, m2, s1z, s2z):
 # parameter dict indexed on mass1, mass2, spin1z, spin2z
 named_frequency_cutoffs = {
     # functions depending on the total mass alone
-    "SchwarzISCO": lambda p: f_SchwarzISCO(p["mass1"] + p["mass2"]),
-    "LightRing": lambda p: f_LightRing(p["mass1"] + p["mass2"]),
-    "ERD": lambda p: f_ERD(p["mass1"] + p["mass2"]),
+    "SchwarzISCO": lambda p: f_schwarz_isco(p["mass1"] + p["mass2"]),
+    "LightRing": lambda p: f_light_ring(p["mass1"] + p["mass2"]),
+    "ERD": lambda p: f_erd(p["mass1"] + p["mass2"]),
     # functions depending on the 2 component masses
-    "BKLISCO": lambda p: f_BKLISCO(p["mass1"], p["mass2"]),
-    "FRD": lambda p: f_FRD(p["mass1"], p["mass2"]),
-    "LRD": lambda p: f_LRD(p["mass1"], p["mass2"]),
+    "BKLISCO": lambda p: f_bkl_isco(p["mass1"], p["mass2"]),
+    "FRD": lambda p: f_frd(p["mass1"], p["mass2"]),
+    "LRD": lambda p: f_lrd(p["mass1"], p["mass2"]),
     # functions depending on 2 component masses and aligned spins
     "MECO": lambda p: meco_frequency(p["mass1"], p["mass2"], p["spin1z"], p["spin2z"]),
     "HybridMECO": lambda p: hybrid_meco_frequency(
@@ -569,6 +586,7 @@ def frequency_cutoff_from_name(name, m1, m2, s1z, s2z):
     -------
     f : float or numpy.array
         Frequency in Hz
+
     """
     params = {"mass1": m1, "mass2": m2, "spin1z": s1z, "spin2z": s2z}
     return named_frequency_cutoffs[name](params)
@@ -616,7 +634,7 @@ def _get_imr_duration(m1, m2, s1z, s2z, f_low, approximant="SEOBNRv4"):
             f_low, m1 * MSUN_SI, m2 * MSUN_SI, chi, -1
         )
     else:
-        raise RuntimeError("I can't calculate a duration for %s" % approximant)
+        raise RuntimeError(f"I can't calculate a duration for {approximant}")
     # FIXME Add an extra factor of 1.1 for 'safety' since the duration
     # functions are approximate
     return time_length * 1.1 * scale
@@ -636,7 +654,8 @@ def get_inspiral_tf(
     pn_2order=7,
     approximant="TaylorF2",
 ):
-    """Compute the time-frequency evolution of an inspiral signal.
+    """
+    Compute the time-frequency evolution of an inspiral signal.
 
     Return a tuple of time and frequency vectors tracking the evolution of an
     inspiral signal in the time-frequency plane.
@@ -652,19 +671,24 @@ def get_inspiral_tf(
     params.spin1z = spin1
     params.spin2z = spin2
     try:
-        approximant = eval(approximant, {"__builtins__": None}, dict(params=params))
+        approximant = eval(approximant, {"__builtins__": None}, {"params": params})
     except (NameError, TypeError):
         pass
 
     if approximant in ["TaylorF2", "SPAtmplt"]:
         from pycbc.waveform.spa_tmplt import findchirp_chirptime
 
-        f_high = f_SchwarzISCO(mass1 + mass2)
+        f_high = f_schwarz_isco(mass1 + mass2)
 
         def tof_func(f):
             return findchirp_chirptime(
-                float(mass1), float(mass2), float(f), pn_2order,
-                s1z=float(spin1), s2z=float(spin2))
+                float(mass1),
+                float(mass2),
+                float(f),
+                pn_2order,
+                s1z=float(spin1),
+                s2z=float(spin2),
+            )
     elif approximant.startswith("SEOBNRv"):
         approximant_prefix = approximant[: len("SEOBNRv*")]
         f_high = get_final_freq(approximant_prefix, mass1, mass2, spin1, spin2)
@@ -765,6 +789,7 @@ def meco_velocity(m1, m2, chi1, chi2):
     -------
     v : float
         Velocity (dimensionless)
+
     """
     _, energy2, energy3, energy4, energy5, energy6 = _energy_coeffs(m1, m2, chi1, chi2)
 
@@ -838,8 +863,7 @@ def _dtdv_cutoff_velocity(m1, m2, chi1, chi2):
 
     if dtdv_func(1.0) < 0.0:
         return bisect(dtdv_func, 0.05, 1.0)
-    else:
-        return 1.0
+    return 1.0
 
 
 def energy_coefficients(m1, m2, s1z=0, s2z=0, phase_order=-1, spin_order=-1):
@@ -848,21 +872,21 @@ def energy_coefficients(m1, m2, s1z=0, s2z=0, phase_order=-1, spin_order=-1):
     implemented_spin_order = 7
     if phase_order > implemented_phase_order:
         raise ValueError("pN coeffiecients of that order have not been implemented")
-    elif phase_order == -1:
+    if phase_order == -1:
         phase_order = implemented_phase_order
 
     if spin_order > implemented_spin_order:
         raise ValueError("pN coeffiecients of that order have not been implemented")
-    elif spin_order == -1:
+    if spin_order == -1:
         spin_order = implemented_spin_order
 
     qmdef1 = 1.0
     qmdef2 = 1.0
 
-    M = m1 + m2
+    M = m1 + m2  # noqa: N806
     dm = (m1 - m2) / M
-    m1M = m1 / M
-    m2M = m2 / M
+    m1M = m1 / M  # noqa: N806
+    m2M = m2 / M  # noqa: N806
 
     s1z = s1z * m1M * m1M
     s2z = s2z * m2M * m2M
@@ -892,25 +916,25 @@ def energy_coefficients(m1, m2, s1z=0, s2z=0, phase_order=-1, spin_order=-1):
         )
     # Spin terms
 
-    ESO15s1 = 8.0 / 3.0 + 2.0 * m2 / m1
-    ESO15s2 = 8.0 / 3.0 + 2.0 * m1 / m2
+    ESO15s1 = 8.0 / 3.0 + 2.0 * m2 / m1  # noqa: N806
+    ESO15s2 = 8.0 / 3.0 + 2.0 * m1 / m2  # noqa: N806
 
-    ESS2 = 1.0 / eta
-    EQM2s1 = qmdef1 / 2.0 / m1M / m1M
-    EQM2s1L = -qmdef1 * 3.0 / 2.0 / m1M / m1M
-    # EQM2s2 = qmdef2/2.0/m2M/m2M
-    EQM2s2L = -qmdef2 * 3.0 / 2.0 / m2M / m2M
+    ESS2 = 1.0 / eta  # noqa: N806
+    EQM2s1 = qmdef1 / 2.0 / m1M / m1M  # noqa: N806
+    EQM2s1L = -qmdef1 * 3.0 / 2.0 / m1M / m1M  # noqa: N806
+    # EQM2s2 = qmdef2/2.0/m2M/m2M  # noqa: ERA001
+    EQM2s2L = -qmdef2 * 3.0 / 2.0 / m2M / m2M  # noqa: N806
 
-    ESO25s1 = 11.0 - 61.0 * eta / 9.0 + (dm / m1M) * (-3.0 + 10.0 * eta / 3.0)
-    ESO25s2 = 11.0 - 61.0 * eta / 9.0 + (dm / m2M) * (3.0 - 10.0 * eta / 3.0)
+    ESO25s1 = 11.0 - 61.0 * eta / 9.0 + (dm / m1M) * (-3.0 + 10.0 * eta / 3.0)  # noqa: N806
+    ESO25s2 = 11.0 - 61.0 * eta / 9.0 + (dm / m2M) * (3.0 - 10.0 * eta / 3.0)  # noqa: N806
 
-    ESO35s1 = (
+    ESO35s1 = (  # noqa: N806
         135.0 / 4.0
         - 367.0 * eta / 4.0
         + 29.0 * eta * eta / 12.0
         + (dm / m1M) * (-27.0 / 4.0 + 39.0 * eta - 5.0 * eta * eta / 4.0)
     )
-    ESO35s2 = (
+    ESO35s2 = (  # noqa: N806
         135.0 / 4.0
         - 367.0 * eta / 4.0
         + 29.0 * eta * eta / 12.0
@@ -986,12 +1010,12 @@ def kerr_lightring_velocity(chi):
     # If chi > 0.9996, the algorithm cannot solve the function
     if chi >= 0.9996:
         return brentq(kerr_lightring, 0, 0.8, args=(0.9996))
-    else:
-        return brentq(kerr_lightring, 0, 0.8, args=(chi))
+    return brentq(kerr_lightring, 0, 0.8, args=(chi))
 
 
-def hybridEnergy(v, m1, m2, chi1, chi2, qm1, qm2):
-    """Return hybrid MECO energy.
+def hybrid_energy(v, m1, m2, chi1, chi2, qm1, qm2):
+    """
+    Return hybrid MECO energy.
 
     Return the hybrid energy [eq. (6)] whose minimum defines the hybrid MECO
     up to 3.5PN (including the 3PN spin-spin)
@@ -1015,24 +1039,25 @@ def hybridEnergy(v, m1, m2, chi1, chi2, qm1, qm2):
     -------
     h_E: float
         The hybrid energy as a function of v
+
     """
     pi_sq = numpy.pi**2
     v2, v3, v4, v5, v6, v7 = v**2, v**3, v**4, v**5, v**6, v**7
     chi1_sq, chi2_sq = chi1**2, chi2**2
     m1, m2 = float(m1), float(m2)
-    M = float(m1 + m2)
-    M_2, M_4 = M**2, M**4
+    M = float(m1 + m2)  # noqa: N806
+    M_2, M_4 = M**2, M**4  # noqa: N806
     eta = m1 * m2 / M_2
     eta2, eta3 = eta**2, eta**3
     m1_2, m1_4 = m1**2, m1**4
     m2_2, m2_4 = m2**2, m2**4
 
     chi = (chi1 * m1 + chi2 * m2) / M
-    Kerr = -1.0 + (1.0 - 2.0 * v2 * (1.0 - chi * v3) ** (1.0 / 3.0)) / numpy.sqrt(
+    Kerr = -1.0 + (1.0 - 2.0 * v2 * (1.0 - chi * v3) ** (1.0 / 3.0)) / numpy.sqrt(  # noqa: N806
         (1.0 - chi * v3) * (1.0 + chi * v3 - 3.0 * v2 * (1 - chi * v3) ** (1.0 / 3.0))
     )
 
-    h_E = Kerr - (v2 / 2.0) * (
+    return Kerr - (v2 / 2.0) * (
         -eta * v2 / 12.0
         - 2 * (chi1 + chi2) * eta * v3 / 3.0
         + (
@@ -1089,11 +1114,10 @@ def hybridEnergy(v, m1, m2, chi1, chi2, qm1, qm2):
         * v7
     )
 
-    return h_E
-
 
 def hybrid_meco_velocity(m1, m2, chi1, chi2, qm1=None, qm2=None):
-    """Return the velocity of the hybrid MECO
+    """
+    Return the velocity of the hybrid MECO
 
     Parameters
     ----------
@@ -1116,8 +1140,8 @@ def hybrid_meco_velocity(m1, m2, chi1, chi2, qm1=None, qm2=None):
     -------
     v: float
         The velocity (dimensionless) of the hybrid MECO
-    """
 
+    """
     if qm1 is None:
         qm1 = 1
     if qm2 is None:
@@ -1128,12 +1152,13 @@ def hybrid_meco_velocity(m1, m2, chi1, chi2, qm1=None, qm2=None):
     vmax = kerr_lightring_velocity(chi) - 0.01
 
     return minimize(
-        hybridEnergy, 0.2, args=(m1, m2, chi1, chi2, qm1, qm2), bounds=[(0.1, vmax)]
+        hybrid_energy, 0.2, args=(m1, m2, chi1, chi2, qm1, qm2), bounds=[(0.1, vmax)]
     ).x.item()
 
 
 def hybrid_meco_frequency(m1, m2, chi1, chi2, qm1=None, qm2=None):
-    """Return the frequency of the hybrid MECO
+    """
+    Return the frequency of the hybrid MECO
 
     Parameters
     ----------
@@ -1156,6 +1181,7 @@ def hybrid_meco_frequency(m1, m2, chi1, chi2, qm1=None, qm2=None):
     -------
     f: float
         The frequency (in Hz) of the hybrid MECO
+
     """
     if qm1 is None:
         qm1 = 1
@@ -1180,7 +1206,8 @@ def jframe_to_l0frame(
     spin2_polar=0.0,
     spin12_deltaphi=0.0,
 ):
-    """Converts J-frame parameters into L0 frame.
+    """
+    Converts J-frame parameters into L0 frame.
 
     Parameters
     ----------
@@ -1237,6 +1264,7 @@ def jframe_to_l0frame(
         * spin2z : float
             The z component of the second binary component's
             dimensionless spin.
+
     """
     inclination, spin1x, spin1y, spin1z, spin2x, spin2y, spin2z = (
         lalsim.SimInspiralTransformPrecessingNewInitialConditions(
@@ -1253,7 +1281,7 @@ def jframe_to_l0frame(
             phiref,
         )
     )
-    out = {
+    return {
         "inclination": inclination,
         "spin1x": spin1x,
         "spin1y": spin1y,
@@ -1262,7 +1290,6 @@ def jframe_to_l0frame(
         "spin2y": spin2y,
         "spin2z": spin2z,
     }
-    return out
 
 
 def l0frame_to_jframe(
@@ -1278,7 +1305,8 @@ def l0frame_to_jframe(
     spin2y=0.0,
     spin2z=0.0,
 ):
-    """Converts L0-frame parameters to J-frame.
+    """
+    Converts L0-frame parameters to J-frame.
 
     Parameters
     ----------
@@ -1335,6 +1363,7 @@ def l0frame_to_jframe(
         * spin12_deltaphi : float
             Difference between the azimuthal angles of the spin of the larger
             object (S1) and the spin of the smaller object (S2).
+
     """
     # Note: unlike other LALSimulation functions, this one takes masses in
     # solar masses
@@ -1353,7 +1382,7 @@ def l0frame_to_jframe(
             phiref,
         )
     )
-    out = {
+    return {
         "thetajn": thetajn,
         "phijl": phijl,
         "spin1_polar": s1pol,
@@ -1362,4 +1391,3 @@ def l0frame_to_jframe(
         "spin1_a": spin1_a,
         "spin2_a": spin2_a,
     }
-    return out

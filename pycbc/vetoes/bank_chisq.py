@@ -21,14 +21,26 @@
 #
 # =============================================================================
 #
-import logging, numpy
-from pycbc.types import Array, zeros, real_same_precision_as, TimeSeries
-from pycbc.filter import overlap_cplx, matched_filter_core
-from pycbc.waveform import FilterBank
+import logging
 from math import sqrt
 
-def segment_snrs(filters, stilde, psd, low_frequency_cutoff):
-    """ This functions calculates the snr of each bank veto template against
+import numpy
+
+from pycbc.filter import matched_filter_core, overlap_cplx, sigmasq
+from pycbc.types import (
+    Array,
+    TimeSeries,
+    real_same_precision_as,
+    zeros,
+)
+from pycbc.waveform import FilterBank
+
+logger = logging.getLogger(__name__)
+
+
+def segment_snrs(filters, stilde, psd, low_frequency_cutoff, overwhitened=True):
+    """
+    This functions calculates the snr of each bank veto template against
     the segment
 
     Parameters
@@ -39,20 +51,30 @@ def segment_snrs(filters, stilde, psd, low_frequency_cutoff):
         The current segment of data.
     psd: FrequencySeries
     low_frequency_cutoff: float
+    overwhitened: bool, optional
+        Whether stilde is already divided by the PSD.
 
     Returns
     -------
     snr (list): List of snr time series.
     norm (list): List of normalizations factors for the snr time series.
+
     """
     snrs = []
     norms = []
 
     for bank_template in filters:
         # For every template compute the snr against the stilde segment
+        h_norm = sigmasq(
+            bank_template, psd=psd, low_frequency_cutoff=low_frequency_cutoff
+        )
         snr, _, norm = matched_filter_core(
-                bank_template, stilde, h_norm=bank_template.sigmasq(psd),
-                psd=None, low_frequency_cutoff=low_frequency_cutoff)
+            bank_template,
+            stilde,
+            h_norm=h_norm,
+            psd=None if overwhitened else psd,
+            low_frequency_cutoff=low_frequency_cutoff,
+        )
         # SNR time series stored here
         snrs.append(snr)
         # Template normalization factor stored here
@@ -60,8 +82,10 @@ def segment_snrs(filters, stilde, psd, low_frequency_cutoff):
 
     return snrs, norms
 
+
 def template_overlaps(bank_filters, template, psd, low_frequency_cutoff):
-    """ This functions calculates the overlaps between the template and the
+    """
+    This functions calculates the overlaps between the template and the
     bank veto templates.
 
     Parameters
@@ -74,31 +98,53 @@ def template_overlaps(bank_filters, template, psd, low_frequency_cutoff):
     Returns
     -------
     overlaps: List of complex overlap values.
+
     """
     overlaps = []
+    step = round(template.delta_f / psd.delta_f)
+    psd = psd[::step][: len(template)]
     template_ow = template / psd
+    template_norm = sigmasq(
+        template, psd=psd, low_frequency_cutoff=low_frequency_cutoff
+    )
     for bank_template in bank_filters:
-        overlap = overlap_cplx(template_ow, bank_template,
-                low_frequency_cutoff=low_frequency_cutoff, normalized=False)
-        norm = sqrt(1 / template.sigmasq(psd) / bank_template.sigmasq(psd))
+        bank_template = bank_template[::step][: len(template)]
+        overlap = overlap_cplx(
+            template_ow,
+            bank_template,
+            low_frequency_cutoff=low_frequency_cutoff,
+            normalized=False,
+        )
+        bank_norm = sigmasq(
+            bank_template, psd=psd, low_frequency_cutoff=low_frequency_cutoff
+        )
+        norm = sqrt(1 / template_norm / bank_norm)
         overlaps.append(overlap * norm)
-        if (abs(overlaps[-1]) > 0.99):
-            errMsg = "Overlap > 0.99 between bank template and filter. "
-            errMsg += "This bank template will not be used to calculate "
-            errMsg += "bank chisq for this filter template. The expected "
-            errMsg += "value will be added to the chisq to account for "
-            errMsg += "the removal of this template.\n"
-            errMsg += "Masses of filter template: %e %e\n" \
-                      %(template.params.mass1, template.params.mass2)
-            errMsg += "Masses of bank filter template: %e %e\n" \
-                      %(bank_template.params.mass1, bank_template.params.mass2)
-            errMsg += "Overlap: %e" %(abs(overlaps[-1]))
-            logging.info(errMsg)
+        if abs(overlaps[-1]) > 0.99:
+            err_msg = "Overlap > 0.99 between bank template and filter. "
+            err_msg += "This bank template will not be used to calculate "
+            err_msg += "bank chisq for this filter template. The expected "
+            err_msg += "value will be added to the chisq to account for "
+            err_msg += "the removal of this template.\n"
+            err_msg += (
+                f"Masses of filter template: {template.params.mass1:e} "
+                f"{template.params.mass2:e}\n"
+            )
+            err_msg += (
+                "Masses of bank filter template: "
+                f"{bank_template.params.mass1:e} "
+                f"{bank_template.params.mass2:e}\n"
+            )
+            err_msg += f"Overlap: {abs(overlaps[-1]):e}"
+            logger.info(err_msg)
     return overlaps
 
-def bank_chisq_from_filters(tmplt_snr, tmplt_norm, bank_snrs, bank_norms,
-        tmplt_bank_matches, indices=None):
-    """ This function calculates and returns a TimeSeries object containing the
+
+def bank_chisq_from_filters(
+    tmplt_snr, tmplt_norm, bank_snrs, bank_norms, tmplt_bank_matches, indices=None
+):
+    """
+    This function calculates and returns a TimeSeries object containing the
     bank veto calculated over a segment.
 
     Parameters
@@ -124,13 +170,14 @@ def bank_chisq_from_filters(tmplt_snr, tmplt_norm, bank_snrs, bank_norms,
     Returns
     -------
     bank_chisq: TimeSeries of the bank vetos
+
     """
     if indices is not None:
         tmplt_snr = Array(tmplt_snr, copy=False)
         bank_snrs_tmp = []
         for bank_snr in bank_snrs:
             bank_snrs_tmp.append(bank_snr.take(indices))
-        bank_snrs=bank_snrs_tmp
+        bank_snrs = bank_snrs_tmp
 
     # Initialise bank_chisq as 0s everywhere
     bank_chisq = zeros(len(tmplt_snr), dtype=real_same_precision_as(tmplt_snr))
@@ -138,80 +185,142 @@ def bank_chisq_from_filters(tmplt_snr, tmplt_norm, bank_snrs, bank_norms,
     # Loop over all the bank templates
     for i in range(len(bank_snrs)):
         bank_match = tmplt_bank_matches[i]
-        if (abs(bank_match) > 0.99):
+        if abs(bank_match) > 0.99:
             # Not much point calculating bank_chisquared if the bank template
             # is very close to the filter template. Can also hit numerical
             # error due to approximations made in this calculation.
             # The value of 2 is the expected addition to the chisq for this
             # template
-            bank_chisq += 2.
+            bank_chisq += 2.0
             continue
-        bank_norm = sqrt((1 - bank_match*bank_match.conj()).real)
+        bank_norm = sqrt((1 - bank_match * bank_match.conj()).real)
 
-        bank_SNR = bank_snrs[i] * (bank_norms[i] / bank_norm)
-        tmplt_SNR = tmplt_snr * (bank_match.conj() * tmplt_norm / bank_norm)
+        scaled_bank_snr = bank_snrs[i] * (bank_norms[i] / bank_norm)
+        projected_tmplt_snr = tmplt_snr * (bank_match.conj() * tmplt_norm / bank_norm)
 
-        bank_SNR = Array(bank_SNR, copy=False)
-        tmplt_SNR = Array(tmplt_SNR, copy=False)
+        scaled_bank_snr = Array(scaled_bank_snr, copy=False)
+        projected_tmplt_snr = Array(projected_tmplt_snr, copy=False)
 
-        bank_chisq += (bank_SNR - tmplt_SNR).squared_norm()
+        bank_chisq += (scaled_bank_snr - projected_tmplt_snr).squared_norm()
 
     if indices is not None:
         return bank_chisq
-    else:
-        return TimeSeries(bank_chisq, delta_t=tmplt_snr.delta_t,
-                          epoch=tmplt_snr.start_time, copy=False)
+    return TimeSeries(
+        bank_chisq,
+        delta_t=tmplt_snr.delta_t,
+        epoch=tmplt_snr.start_time,
+        copy=False,
+    )
 
-class SingleDetBankVeto(object):
-    """This class reads in a template bank file for a bank veto, handles the
-       memory management of its filters internally, and calculates the bank
-       veto TimeSeries.
+
+class SingleDetBankVeto:
     """
-    def __init__(self, bank_file, flen, delta_f, f_low, cdtype, approximant=None, **kwds):
+    This class reads in a template bank file for a bank veto, handles the
+    memory management of its filters internally, and calculates the bank
+    veto TimeSeries.
+    """
+
+    name = "bank"
+    columns = {"bank_chisq": numpy.float32, "bank_chisq_dof": int}
+    default_values = {"bank_chisq": 0, "bank_chisq_dof": 0}
+
+    def __init__(
+        self,
+        bank_file,
+        flen=None,
+        delta_f=None,
+        f_low=None,
+        cdtype=None,
+        approximant=None,
+        **kwds,
+    ):
         if bank_file is not None:
             self.do = True
 
             self.column_name = "bank_chisq"
             self.table_dof_name = "bank_chisq_dof"
 
+            self.bank_file = bank_file
+            self.seg_len_freq = flen
             self.cdtype = cdtype
             self.delta_f = delta_f
             self.f_low = f_low
-            self.seg_len_freq = flen
-            self.seg_len_time = (self.seg_len_freq-1)*2
-
-            logging.info("Read in bank veto template bank")
-            bank_veto_bank = FilterBank(bank_file,
-                    self.seg_len_freq,
-                    self.delta_f, self.cdtype,
-                    low_frequency_cutoff=f_low,
-                    approximant=approximant, **kwds)
-
-            self.filters = list(bank_veto_bank)
-            self.dof = len(bank_veto_bank) * 2
+            self.approximant = approximant
+            self.kwds = kwds
+            self.filters = None
+            self.dof = 0
 
             self._overlaps_cache = {}
             self._segment_snrs_cache = {}
         else:
             self.do = False
 
-    def cache_segment_snrs(self, stilde, psd):
+    def evaluate_batch(self, batch, j):
+        """Evaluate bank chisq for trigger j in a SignalConsistencyChain batch."""
+        stilde = batch.stilde
+        template = batch.template(j)
+        chi, dof = self.values(
+            template,
+            stilde.psd,
+            stilde,
+            numpy.array([batch.snr[j]], dtype=stilde.dtype),
+            1,
+            numpy.array([batch.time_index[j]]),
+            overwhitened=False,
+        )
+        if chi is None:
+            return None
+        return {"bank_chisq": float(chi[0]), "bank_chisq_dof": int(dof[0])}
+
+    @staticmethod
+    def insert_option_group(parser):
+        group = parser.add_argument_group("Bank Veto")
+        group.add_argument(
+            "--bank-veto-bank-file",
+            type=str,
+            help="Template bank file used to compute the bank chi-square veto.",
+        )
+
+    @classmethod
+    def from_cli(cls, args, **kwargs):
+        kwds = {}
+        if getattr(args, "order", None) is not None:
+            kwds["phase_order"] = args.order
+        return cls(
+            args.bank_veto_bank_file,
+            f_low=getattr(args, "low_frequency_cutoff", None),
+            approximant=getattr(args, "approximant", None),
+            **kwds,
+        )
+
+    def cache_segment_snrs(self, stilde, psd, overwhitened=True):
         key = (id(stilde), id(psd))
         if key not in self._segment_snrs_cache:
-            logging.debug("Precalculate the bank veto template snrs")
-            data = segment_snrs(self.filters, stilde, psd, self.f_low)
+            logger.debug("Precalculate the bank veto template snrs")
+            data = segment_snrs(
+                self.filters, stilde, psd, self.f_low, overwhitened=overwhitened
+            )
             self._segment_snrs_cache[key] = data
         return self._segment_snrs_cache[key]
 
     def cache_overlaps(self, template, psd):
         key = (id(template.params), id(psd))
         if key not in self._overlaps_cache:
-            logging.debug("...Calculate bank veto overlaps")
+            logger.debug("...Calculate bank veto overlaps")
             o = template_overlaps(self.filters, template, psd, self.f_low)
             self._overlaps_cache[key] = o
         return self._overlaps_cache[key]
 
-    def values(self, template, psd, stilde, snrv, norm, indices):
+    def values(
+        self,
+        template,
+        psd,
+        stilde,
+        snrv,
+        norm,
+        indices,
+        overwhitened=True,
+    ):
         """
         Returns
         -------
@@ -220,22 +329,46 @@ class SingleDetBankVeto(object):
         requested sample indices
 
         bank_chisq_dof: int, approx number of statistical degrees of freedom
+
         """
         if not self.do:
             return None, None
-        logging.debug("...Doing bank veto")
+        logger.debug("...Doing bank veto")
+        if self.f_low is None:
+            self.f_low = template.f_lower
+        if self.filters is None:
+            self.seg_len_freq = self.seg_len_freq or len(stilde)
+            self.seg_len_time = (self.seg_len_freq - 1) * 2
+            self.delta_f = self.delta_f or stilde.delta_f
+            self.cdtype = self.cdtype or stilde.dtype
+            logger.info("Read in bank veto template bank")
+            bank_veto_bank = FilterBank(
+                self.bank_file,
+                self.seg_len_freq,
+                self.delta_f,
+                self.cdtype,
+                low_frequency_cutoff=self.f_low,
+                approximant=self.approximant,
+                **self.kwds,
+            )
+            self.filters = list(bank_veto_bank)
+            self.dof = len(bank_veto_bank) * 2
         overlaps = self.cache_overlaps(template, psd)
-        bank_veto_snrs, bank_veto_norms = self.cache_segment_snrs(stilde, psd)
-        chisq = bank_chisq_from_filters(snrv, norm, bank_veto_snrs,
-                                        bank_veto_norms, overlaps, indices)
+        bank_veto_snrs, bank_veto_norms = self.cache_segment_snrs(
+            stilde, psd, overwhitened=overwhitened
+        )
+        chisq = bank_chisq_from_filters(
+            snrv, norm, bank_veto_snrs, bank_veto_norms, overlaps, indices
+        )
         dof = numpy.repeat(self.dof, len(chisq))
         return chisq, dof
 
+
 class SingleDetSkyMaxBankVeto(SingleDetBankVeto):
-    """Stub for precessing bank veto if anyone ever wants to code it up.
-    """
+    """Stub for precessing bank veto if anyone ever wants to code it up."""
+
     def __init__(self, *args, **kwds):
-        super(SingleDetSkyMaxBankVeto, self).__init__(*args, **kwds)
+        super().__init__(*args, **kwds)
 
     def values(self, *args, **kwargs):
         if self.do:
@@ -243,5 +376,4 @@ class SingleDetSkyMaxBankVeto(SingleDetBankVeto):
             err_msg += "been written. If you want to use it, why not help "
             err_msg += "write it?"
             raise NotImplementedError(err_msg)
-        else:
-            return None, None
+        return None, None

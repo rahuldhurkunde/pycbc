@@ -1370,6 +1370,23 @@ hier_group.add_argument(
     "disabled there, which about halves the memory of the hierarchical filter.",
 )
 hier_group.add_argument(
+    "--hier-max-inner-rows",
+    type=int,
+    default=0,
+    help="Hold at most this many mid-level series rows per detector at once: "
+    "each tree's search produces them in groups, searches their leaves and "
+    "reuses the rows. Needs a matchedfilter with HierarchicalSearch "
+    "max_inner_rows. Default 0: hold every row of a stride.",
+)
+hier_group.add_argument(
+    "--hier-series-group",
+    type=int,
+    default=0,
+    help="Data blocks each leaf plan filters together and holds buffers for. "
+    "Needs a matchedfilter whose leaf banks take series_group. Default 0: the "
+    "library's choice.",
+)
+hier_group.add_argument(
     "--hier-peak-window",
     type=float,
     default=1.0,

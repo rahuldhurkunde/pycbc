@@ -53,6 +53,11 @@ from pycbc.vetoes.sgchisq import SingleDetSGChisq
 logger = logging.getLogger(__name__)
 
 
+# Calls (one per detector per stride with process_data) after a calibration
+# in which release_planning_memory runs again
+RELEASE_CALLS_AFTER_CALIBRATION = 4
+
+
 def release_planning_memory():
     """Free the caches the matchedfilter library fills while planning gates.
 
@@ -64,7 +69,7 @@ def release_planning_memory():
     """
     cleared = 0
     for name in ("matchedfilter.gatechain", "matchedfilter._signal_law",
-                 "matchedfilter.gatemodel"):
+                 "matchedfilter.gatemodel", "matchedfilter._gatedraws"):
         try:
             module = __import__(name, fromlist=["_"])
         except ImportError:
@@ -296,6 +301,10 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         self.recalibrate_difference = recalibrate_difference
         self.release_planning_memory = release_planning_memory
         self.max_inner_rows = max_inner_rows
+        # Calls left in which to release the planning caches again after a
+        # calibration: the leaf banks keep planning for a few calls after
+        # their first run, which fills the caches again
+        self._release_calls = 0
         self.instruments = []
         self._decimated_psds = {}
         self._fine_correlations = {}
@@ -603,6 +612,7 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         veto_time = sum(self.chain.stage_times.values())
         dt = 1.0 / self.sample_rate
         t0 = time.perf_counter()
+        any_calibrated = False
         for top in self.tops:
             sigmasq = {ifo: top.template.sigmasq(psds[ifo]) for ifo in ifos}
             calibrated = False
@@ -636,6 +646,15 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             # The leaf banks plan their gates on their first run
             if calibrated and self.release_planning_memory:
                 release_planning_memory()
+                any_calibrated = True
+        # Release once more after each of the next few calls: about 1-2 GB
+        # per worker that the planning would otherwise keep (measured on two
+        # ET banks with no change in stride time)
+        if any_calibrated:
+            self._release_calls = RELEASE_CALLS_AFTER_CALIBRATION
+        elif self._release_calls > 0 and self.release_planning_memory:
+            self._release_calls -= 1
+            release_planning_memory()
         self._fine_correlations.clear()
         self._ref_blocks.clear()
         self._batch = None

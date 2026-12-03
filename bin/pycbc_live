@@ -1379,6 +1379,13 @@ hier_group.add_argument(
     "max_inner_rows. Default 0: hold every row of a stride.",
 )
 hier_group.add_argument(
+    "--hier-share-plans",
+    action="store_true",
+    help="Share the matchedfilter transform plans between leaf plans: one per "
+    "block length per worker instead of several per leaf plan. Needs a "
+    "matchedfilter with set_plan_sharing.",
+)
+hier_group.add_argument(
     "--hier-full-slots",
     type=int,
     default=0,

@@ -252,6 +252,10 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         reuses the rows (shared by all the trees of the worker). Default None:
         every mid-level series of a stride is held until its leaves are
         searched.
+    share_plans : bool, optional
+        Share the library's transform plans between the leaf plans
+        (``matchedfilter.set_plan_sharing``): one plan per block length per
+        worker instead of several per leaf plan. Default False.
     full_slots : int, optional
         Full-band template spectra each leaf plan holds (the library's leaf
         option ``full_slots``): the rest are made from the taps when a
@@ -288,6 +292,7 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         max_inner_rows=None,
         series_group=None,
         full_slots=None,
+        share_plans=False,
     ):
         # The parent constructor needs offline segments; set what its
         # methods use directly instead.
@@ -367,6 +372,10 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             self.leaf_options["series_group"] = int(series_group)
         if full_slots:
             self.leaf_options["full_slots"] = int(full_slots)
+        if share_plans:
+            import matchedfilter
+            if hasattr(matchedfilter, "set_plan_sharing"):
+                matchedfilter.set_plan_sharing(True)   # one filtering thread per worker
 
         # Signal consistency, as LiveBatchMatchedFilter: only the loudest
         # max_triggers_in_batch triggers of a stride are tested (see _thin),
@@ -453,6 +462,7 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             max_inner_rows=getattr(args, "hier_max_inner_rows", None) or None,
             series_group=getattr(args, "hier_series_group", None) or None,
             full_slots=getattr(args, "hier_full_slots", None) or None,
+            share_plans=bool(getattr(args, "hier_share_plans", False)),
         )
 
     def _build_tree(self, top):

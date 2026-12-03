@@ -252,6 +252,10 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         reuses the rows (shared by all the trees of the worker). Default None:
         every mid-level series of a stride is held until its leaves are
         searched.
+    full_slots : int, optional
+        Full-band template spectra each leaf plan holds (the library's leaf
+        option ``full_slots``): the rest are made from the taps when a
+        survivor of the gates is refined. Default None: all of them.
     series_group : int, optional
         Data blocks each leaf plan filters together and holds buffers for
         (the library's leaf option ``series_group``). Leaf groups are small, so
@@ -283,6 +287,7 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         followup_snr_threshold=0.0,
         max_inner_rows=None,
         series_group=None,
+        full_slots=None,
     ):
         # The parent constructor needs offline segments; set what its
         # methods use directly instead.
@@ -360,6 +365,8 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         }
         if series_group:
             self.leaf_options["series_group"] = int(series_group)
+        if full_slots:
+            self.leaf_options["full_slots"] = int(full_slots)
 
         # Signal consistency, as LiveBatchMatchedFilter: only the loudest
         # max_triggers_in_batch triggers of a stride are tested (see _thin),
@@ -445,6 +452,7 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             followup_snr_threshold=args.hier_followup_snr_threshold,
             max_inner_rows=getattr(args, "hier_max_inner_rows", None) or None,
             series_group=getattr(args, "hier_series_group", None) or None,
+            full_slots=getattr(args, "hier_full_slots", None) or None,
         )
 
     def _build_tree(self, top):

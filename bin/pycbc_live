@@ -1379,6 +1379,14 @@ hier_group.add_argument(
     "max_inner_rows. Default 0: hold every row of a stride.",
 )
 hier_group.add_argument(
+    "--hier-full-slots",
+    type=int,
+    default=0,
+    help="Full-band template spectra each leaf plan holds; the others are made "
+    "from the taps when a survivor of the gates is refined. Needs a "
+    "matchedfilter whose leaf banks take full_slots. Default 0: all of them.",
+)
+hier_group.add_argument(
     "--hier-series-group",
     type=int,
     default=0,

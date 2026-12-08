@@ -152,10 +152,18 @@ def _groups_by_top(bank):
     return {int(t): below(bank.num_levels, int(t)) for t in bank.top_indices}
 
 
-def split_groups(bank, n_workers, chunk_fraction=0.25):
+def split_groups(bank, n_workers, chunk_fraction=0.25, mode="pieces"):
     """Share the leaf groups of ``bank`` between workers, balancing the number
     of fine templates while keeping each top template on as few workers as
     possible.
+
+    With ``mode="whole"``, trees are kept whole wherever they fit: a tree is
+    cut only when it is larger than one worker's share, into the fewest
+    pieces of about equal size, so no tree's stage-1 filter and top output
+    are repeated on several workers unless it must be. The pieces (or whole
+    trees) are then handed out as below. This balances well when the largest
+    tree is small next to a worker's share (few workers per job); with many
+    workers per job ``"pieces"`` balances better.
 
     Every worker filters the top templates above its groups (one FFT and its
     buffers each, per stride), so spreading every top over every worker
@@ -166,6 +174,8 @@ def split_groups(bank, n_workers, chunk_fraction=0.25):
 
     Returns a list with one sorted array of level-1 group indices per worker.
     """
+    if mode not in ("pieces", "whole"):
+        raise ValueError("split mode must be 'pieces' or 'whole', not %r" % (mode,))
     counts = {}
     units = []
     total = 0
@@ -174,16 +184,25 @@ def split_groups(bank, n_workers, chunk_fraction=0.25):
         counts.update(zip(groups, sizes))
         total += sum(sizes)
         units.append((top, groups, sizes))
-    piece = max(1.0, chunk_fraction * total / max(1, n_workers))
+    share = total / max(1, n_workers)
+    piece = max(1.0, chunk_fraction * share)
     pieces = []
     for top, groups, sizes in units:
+        n_tree = sum(sizes)
+        if mode == "whole":
+            # the fewest pieces of about equal size that each fit a share
+            k = max(1, int(np.ceil(n_tree / share - 1e-9)))
+            target, cuts = n_tree / k, k - 1
+        else:
+            target, cuts = piece, len(groups)
         cur, cur_n = [], 0
         for g, n in zip(groups, sizes):
             cur.append(g)
             cur_n += n
-            if cur_n >= piece:
+            if cur_n >= target and cuts > 0:
                 pieces.append((cur_n, top, cur))
                 cur, cur_n = [], 0
+                cuts -= 1
         if cur:
             pieces.append((cur_n, top, cur))
     shares = [[] for _ in range(n_workers)]
@@ -441,7 +460,9 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             raise ValueError("The FIR bank and the live bank differ in length")
         # All tops, restricted to this worker's share of the leaf groups
         tops = [int(t) for t in bank.top_indices]
-        bank.coarse_indices = split_groups(bank, n_workers)[worker]
+        bank.coarse_indices = split_groups(
+            bank, n_workers, mode=getattr(args, "hier_split", "pieces") or "pieces"
+        )[worker]
         # The sine-Gaussian chisq looks templates up by hash, and the hashes
         # of the live bank's table are not those of the FIR bank
         sg_chisq = SingleDetSGChisq.from_cli(args, bank, args.chisq_bins)

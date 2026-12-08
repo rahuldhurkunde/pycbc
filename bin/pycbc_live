@@ -1379,6 +1379,16 @@ hier_group.add_argument(
     "max_inner_rows. Default 0: hold every row of a stride.",
 )
 hier_group.add_argument(
+    "--hier-split",
+    choices=("pieces", "whole"),
+    default="pieces",
+    help="How workers share a bank's trees. 'pieces': every tree is cut into "
+    "pieces of about a quarter of a worker's share, which balances well with "
+    "many workers. 'whole': trees are cut only when larger than a worker's "
+    "share, so each tree's stage-1 filter runs on as few workers as "
+    "possible; for few workers per job. Default 'pieces'.",
+)
+hier_group.add_argument(
     "--hier-share-plans",
     action="store_true",
     help="Share the matchedfilter transform plans between leaf plans: one per "

@@ -58,14 +58,17 @@ logger = logging.getLogger(__name__)
 RELEASE_CALLS_AFTER_CALIBRATION = 4
 
 
-def release_planning_memory():
+def release_planning_memory(collect=True):
     """Free the caches the matchedfilter library fills while planning gates.
 
     Choosing a leaf group's gate chain simulates signal and noise records and
     keeps them in module-level caches (about 1 GB per process for sb135), which
     are only needed to plan again. Clearing them after a tree is calibrated
     costs a little planning time and keeps a worker near 1 GB, so that 63
-    workers fit on one node. Returns the number of caches cleared.
+    workers fit on one node. With ``collect`` False the cyclic garbage
+    collection is skipped: a full collection takes about a second on a large
+    worker, so a stride that recalibrates many trees clears the caches after
+    each tree and collects once at the end. Returns the number of caches cleared.
     """
     cleared = 0
     for name in ("matchedfilter.gatechain", "matchedfilter._signal_law",
@@ -78,7 +81,8 @@ def release_planning_memory():
             if re.fullmatch("_[A-Z_]+", key) and isinstance(value, dict) and value:
                 value.clear()
                 cleared += 1
-    gc.collect()
+    if collect:
+        gc.collect()
     try:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except OSError:
@@ -663,12 +667,14 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
                 top.search.run(inputs, windows=self._windows, on_peaks=self._on_peaks)
             # The leaf banks plan their gates on their first run
             if calibrated and self.release_planning_memory:
-                release_planning_memory()
+                release_planning_memory(collect=False)
                 any_calibrated = True
         # Release once more after each of the next few calls: about 1-2 GB
         # per worker that the planning would otherwise keep (measured on two
         # ET banks with no change in stride time)
         if any_calibrated:
+            # One collection for every tree calibrated in this stride
+            gc.collect()
             self._release_calls = RELEASE_CALLS_AFTER_CALIBRATION
         elif self._release_calls > 0 and self.release_planning_memory:
             self._release_calls -= 1

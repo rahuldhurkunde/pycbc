@@ -34,6 +34,7 @@ import ctypes
 import gc
 import heapq
 import logging
+import os
 import re
 import time
 
@@ -56,6 +57,15 @@ logger = logging.getLogger(__name__)
 # Calls (one per detector per stride with process_data) after a calibration
 # in which release_planning_memory runs again
 RELEASE_CALLS_AFTER_CALIBRATION = 4
+
+# Fine templates (and their parents' spectra) are rebuilt on demand for the
+# triggers a stride tests and kept per tree, with the chisq and sg veto caches
+# that attach to each. A tree only drops them when it recalibrates, which is
+# rare after the first strides, so over a long run they grow without bound
+# (about 33 kB per template, some 60 new templates a stride per worker). When a
+# worker holds more than this many, every tree's caches are cleared at the
+# start of the next stride; rebuilding a template takes a fraction of a ms.
+FINE_TEMPLATE_CACHE_LIMIT = int(os.environ.get("PYCBC_HIER_FINE_CACHE_LIMIT", "20000"))
 
 
 def release_planning_memory(collect=True):
@@ -656,6 +666,11 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
         dt = 1.0 / self.sample_rate
         t0 = time.perf_counter()
         any_calibrated = False
+        if sum(len(t.fine_templates) for t in self.tops) > FINE_TEMPLATE_CACHE_LIMIT:
+            # In place: the bank holds the selected tree's dicts too
+            for t in self.tops:
+                t.fine_templates.clear()
+                t.parent_specs.clear()
         for top in self.tops:
             sigmasq = {ifo: top.template.sigmasq(psds[ifo]) for ifo in ifos}
             calibrated = False

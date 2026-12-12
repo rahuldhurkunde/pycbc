@@ -138,11 +138,28 @@ class BroadcastPool(multiprocessing.pool.Pool):
 
         """
         results = self.map_async(func, items, chunksize)
+        # A worker that dies (e.g. OOM killed) is replaced by the pool, but
+        # its task is lost and the map would wait for it forever: check the
+        # workers between waits and fail instead. Workers recycled on purpose
+        # (maxtasksperchild) are expected to change.
+        watch = self._maxtasksperchild is None
+        workers = list(self._pool)
         while True:
             try:
-                return results.get(1800)
+                return results.get(5)
             except TimeoutError:
-                pass
+                if watch:
+                    dead = [w for w in workers if w.exitcode is not None]
+                    if dead:
+                        codes = ", ".join(
+                            f"pid {w.pid} exit code {w.exitcode}" for w in dead
+                        )
+                        self.terminate()
+                        self.join()
+                        raise RuntimeError(
+                            f"BroadcastPool worker died during map ({codes}); "
+                            "its task is lost"
+                        )
             except KeyboardInterrupt:
                 self.terminate()
                 self.join()

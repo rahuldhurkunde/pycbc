@@ -1389,6 +1389,15 @@ hier_group.add_argument(
     "possible; for few workers per job. Default 'pieces'.",
 )
 hier_group.add_argument(
+    "--hier-shard",
+    metavar="K/N",
+    help="Filter only part K (0-based) of N of the FIR bank's trees, so that "
+    "one bank can run as N pycbc_live jobs. Trees are kept whole and the N "
+    "parts balanced by fine templates. Triggers keep the bank's template ids; "
+    "each job estimates its background from its own triggers. Default: the "
+    "whole bank.",
+)
+hier_group.add_argument(
     "--hier-share-plans",
     action="store_true",
     help="Share the matchedfilter transform plans between leaf plans: one per "

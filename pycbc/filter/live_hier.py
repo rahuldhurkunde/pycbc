@@ -224,6 +224,31 @@ def split_groups(bank, n_workers, chunk_fraction=0.25, mode="pieces"):
     return [np.array(sorted(s), dtype=int) for s in shares]
 
 
+def shard_groups(bank, shard, n_shards):
+    """The level-1 group indices of one of ``n_shards`` parts of ``bank``,
+    for running one bank as several pycbc_live jobs.
+
+    Trees are kept whole: largest first, each goes to the part with the
+    fewest fine templates so far, so the parts are about equal in templates
+    and no tree's stage-1 filter runs in two jobs. Every tree is in exactly
+    one part. Returns a sorted array of group indices.
+    """
+    if not 0 <= shard < n_shards:
+        raise ValueError(f"shard {shard} is not in 0..{n_shards - 1}")
+    trees = []
+    for top, groups in _groups_by_top(bank).items():
+        n = sum(bank.group_template_count(g, level=1) for g in groups)
+        trees.append((n, top, groups))
+    loads = np.zeros(n_shards)
+    mine = []
+    for n, top, groups in sorted(trees, key=lambda x: (-x[0], x[1])):
+        k = int(np.argmin(loads))
+        loads[k] += n
+        if k == shard:
+            mine.extend(groups)
+    return np.array(sorted(mine), dtype=int)
+
+
 class LiveHierMatchedFilter(MatchedFilterRatioControl):
     """Calculate SNR and signal consistency tests with the hierarchical
     ratio filter for one MPI worker's share of a hierarchical FIR bank.
@@ -470,6 +495,15 @@ class LiveHierMatchedFilter(MatchedFilterRatioControl):
             raise ValueError("The FIR bank and the live bank differ in length")
         # All tops, restricted to this worker's share of the leaf groups
         tops = [int(t) for t in bank.top_indices]
+        shard = getattr(args, "hier_shard", None)
+        if shard:
+            k, n = (int(x) for x in shard.split("/"))
+            bank.coarse_indices = shard_groups(bank, k, n)
+            logger.info(
+                "Bank shard %d/%d: %d leaf groups, %d fine templates",
+                k, n, len(bank.coarse_indices),
+                sum(bank.group_template_count(g, level=1) for g in bank.coarse_indices),
+            )
         bank.coarse_indices = split_groups(
             bank, n_workers, mode=getattr(args, "hier_split", "pieces") or "pieces"
         )[worker]
@@ -1012,4 +1046,5 @@ __all__ = (
     "disable_transparent_huge_pages",
     "release_planning_memory",
     "split_groups",
+    "shard_groups",
 )
